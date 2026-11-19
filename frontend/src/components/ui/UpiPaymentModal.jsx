@@ -26,6 +26,7 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
   const [activeTab, setActiveTab] = useState("instant"); // 'instant' | 'manual'
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [showQrOnMobile, setShowQrOnMobile] = useState(false);
 
   // Dynamic Session State
   const [session, setSession] = useState(null);
@@ -177,15 +178,19 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+      <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-md">
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 10 }}
-          className="relative w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-glass)] rounded-3xl shadow-2xl overflow-hidden text-[var(--text-primary)] transition-colors duration-200"
+          initial={{ opacity: 0, y: 40 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 40 }}
+          transition={{ type: "spring", damping: 26, stiffness: 320 }}
+          className="relative w-full sm:max-w-lg bg-[var(--bg-card)] border-t sm:border border-[var(--border-glass)] rounded-t-[32px] sm:rounded-3xl shadow-[0_-12px_48px_rgba(0,0,0,0.5)] sm:shadow-2xl overflow-hidden text-[var(--text-primary)] transition-all max-h-[92vh] flex flex-col"
         >
+          {/* Mobile Bottom Sheet Pull Pill Handle */}
+          <div className="w-12 h-1.5 rounded-full bg-slate-400/30 dark:bg-slate-600/40 mx-auto my-2.5 sm:hidden shrink-0" />
+
           {/* Header */}
-          <div className="flex items-center justify-between px-6 py-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/60">
+          <div className="flex items-center justify-between px-6 py-4 sm:py-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/60">
             <div className="flex items-center gap-3">
               <div className="p-2.5 rounded-xl bg-[#14B8A6]/10 border border-[#14B8A6]/20 text-[#14B8A6]">
                 <QrCode className="w-5 h-5" />
@@ -310,8 +315,70 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
 
               {activeTab === "instant" ? (
                 <>
-                  {/* QR Code and Payment Details */}
-                  <div className="flex flex-col sm:flex-row items-center gap-6 p-4 rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)]">
+                  {/* Mobile-First Primary 1-Tap Trigger (Visible on mobile) */}
+                  <div className="sm:hidden space-y-3.5">
+                    <div className="p-4 rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-center space-y-2">
+                      <span className="text-[11px] font-semibold tracking-wider uppercase text-[#14B8A6] flex items-center justify-center gap-1.5">
+                        <Smartphone className="w-3.5 h-3.5" /> Instant Zero-Fee Payment
+                      </span>
+                      <div className="text-3xl font-extrabold font-mono text-slate-900 dark:text-white tabular-numbers">
+                        {formatINR(totalAmount)}
+                      </div>
+                      <div className="flex items-center justify-center gap-2 pt-0.5">
+                        <span className="text-xs font-mono text-slate-700 dark:text-slate-300 bg-black/5 dark:bg-white/5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] truncate max-w-[200px]">
+                          {effectiveVpa}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyVpa}
+                          className="p-1.5 text-slate-500 hover:text-[#14B8A6] dark:text-slate-400 rounded-md transition"
+                          title="Copy UPI ID"
+                        >
+                          {copiedVpa ? <Check className="w-4 h-4 text-[#14B8A6]" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleOpenUpiApp}
+                      className="w-full py-4 px-5 rounded-2xl font-bold bg-gradient-to-r from-[#14B8A6] to-[#0D9488] hover:from-[#0D9488] hover:to-[#0F766E] text-white transition text-sm flex items-center justify-center gap-2.5 shadow-lg shadow-[#14B8A6]/25 active:scale-[0.98]"
+                    >
+                      <ExternalLink className="w-5 h-5" />
+                      Pay {formatINR(totalAmount)} via Installed UPI App
+                    </button>
+
+                    <div className="flex items-center justify-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                      <span>Google Pay</span> • <span>PhonePe</span> • <span>BHIM</span> • <span>Paytm</span>
+                    </div>
+
+                    {/* Toggle QR view on mobile */}
+                    <div className="pt-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowQrOnMobile(!showQrOnMobile)}
+                        className="text-xs text-[#14B8A6] hover:underline font-medium inline-flex items-center gap-1.5"
+                      >
+                        <QrCode className="w-3.5 h-3.5" />
+                        {showQrOnMobile ? "Hide QR Code" : "Show QR Code to scan from another phone"}
+                      </button>
+                    </div>
+
+                    {showQrOnMobile && (
+                      <div className="flex flex-col items-center justify-center p-4 bg-white rounded-2xl border border-slate-200 shadow-md">
+                        <QRCodeSVG
+                          value={effectiveQrValue}
+                          size={160}
+                          level="M"
+                          includeMargin={false}
+                        />
+                        <span className="text-[10px] text-slate-500 mt-2 font-medium">Point camera to scan & pay</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Desktop QR Code & Details Layout (Hidden on mobile) */}
+                  <div className="hidden sm:flex flex-row items-center gap-6 p-4 rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)]">
                     <div className="relative p-3 bg-white rounded-2xl shadow-md shrink-0">
                       {sessionLoading ? (
                         <div className="w-[140px] h-[140px] flex flex-col items-center justify-center text-slate-400 gap-2">
@@ -327,14 +394,14 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
                         />
                       )}
                     </div>
-                    <div className="space-y-2 text-center sm:text-left flex-1 min-w-0">
-                      <span className="text-[11px] font-semibold tracking-wider uppercase text-[#14B8A6] flex items-center justify-center sm:justify-start gap-1">
+                    <div className="space-y-2 text-left flex-1 min-w-0">
+                      <span className="text-[11px] font-semibold tracking-wider uppercase text-[#14B8A6] flex items-center gap-1">
                         <Smartphone className="w-3.5 h-3.5" /> Scan via GPay / PhonePe / Paytm / BHIM
                       </span>
                       <div className="text-3xl font-extrabold font-mono text-slate-900 dark:text-white tabular-numbers">
                         {formatINR(totalAmount)}
                       </div>
-                      <div className="flex items-center justify-center sm:justify-start gap-2 pt-0.5">
+                      <div className="flex items-center gap-2 pt-0.5">
                         <span className="text-xs font-mono text-slate-700 dark:text-slate-300 bg-black/5 dark:bg-white/5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] truncate max-w-[200px]">
                           {effectiveVpa}
                         </span>
@@ -348,7 +415,7 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
                         </button>
                       </div>
                       {session?.referenceId && (
-                        <div className="flex items-center justify-center sm:justify-start gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                           <span>Ref:</span>
                           <span className="font-mono text-slate-700 dark:text-slate-300 truncate max-w-[120px]">
                             {session.referenceId}
@@ -364,18 +431,6 @@ export function UpiPaymentModal({ isOpen, onClose, bill, onSuccess }) {
                         </div>
                       )}
                     </div>
-                  </div>
-
-                  {/* Mobile 1-Tap Trigger (visible especially on mobile or for intent testing) */}
-                  <div className="sm:hidden">
-                    <button
-                      type="button"
-                      onClick={handleOpenUpiApp}
-                      className="w-full py-2.5 rounded-xl font-semibold bg-[#14B8A6] hover:bg-[#0D9488] text-white transition text-xs flex items-center justify-center gap-2 shadow-sm"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      Open Installed UPI App (PhonePe / GPay)
-                    </button>
                   </div>
 
                   {/* Radar Status Tracker */}

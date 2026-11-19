@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router";
 import { motion } from "motion/react";
 import {
   TrendingUp,
@@ -12,6 +13,16 @@ import {
   X,
   RefreshCw,
   Wallet,
+  Wrench,
+  Vote,
+  FolderLock,
+  ExternalLink,
+  Sparkles,
+  CheckCircle2,
+  ChevronRight,
+  Eye,
+  ArrowRight,
+  Clock,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -30,13 +41,15 @@ import AnimatedCounter from "../../components/ui/AnimatedCounter.jsx";
 import StatusBadge from "../../components/ui/StatusBadge.jsx";
 import SocietyTower3D from "../../components/three/SocietyTower3D.jsx";
 import UpiPaymentModal from "../../components/ui/UpiPaymentModal.jsx";
-import { formatINR } from "../../utils/formatCurrency.js";
+import { formatINR, formatDate } from "../../utils/formatCurrency.js";
 import { truncateHash } from "../../utils/cryptoClient.js";
 import { generateMaintenanceReceiptPDF } from "../../utils/pdfExporter.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useSocietyConfig } from "../../context/SocietyConfigContext.jsx";
 import * as ledgerService from "../../services/ledgerService.js";
 import * as societyService from "../../services/societyService.js";
+import * as billingService from "../../services/billingService.js";
+import * as ticketService from "../../services/ticketService.js";
 
 function CustomPieTooltip({ active, payload, totalExpense = 0 }) {
   if (active && payload && payload.length) {
@@ -127,9 +140,13 @@ export function CommandCenterPage() {
   const [societyFlats, setSocietyFlats] = useState([]);
   const [selectedFlat, setSelectedFlat] = useState(null);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [selectedBillForPay, setSelectedBillForPay] = useState(null);
   const [verifying, setVerifying] = useState(false);
   const [cashflowData, setCashflowData] = useState([]);
   const [expenseDistribution, setExpenseDistribution] = useState([]);
+  const [residentBills, setResidentBills] = useState([]);
+  const [residentTickets, setResidentTickets] = useState([]);
+  const [showFullTower, setShowFullTower] = useState(false);
 
   const totalExpenses = useMemo(() => {
     return expenseDistribution.reduce((acc, c) => acc + (Number(c.value) || 0), 0);
@@ -158,10 +175,43 @@ export function CommandCenterPage() {
         setCashflowData(Array.isArray(analyticsData.cashflow) ? analyticsData.cashflow : []);
         setExpenseDistribution(Array.isArray(analyticsData.expenseDistribution) ? analyticsData.expenseDistribution : []);
       }
+
+      if (user?.role === "RESIDENT") {
+        try {
+          const [billsData, ticketsData] = await Promise.all([
+            billingService.getMyBills().catch(() => []),
+            ticketService.listTickets().catch(() => []),
+          ]);
+          setResidentBills(Array.isArray(billsData) ? billsData : []);
+          setResidentTickets(Array.isArray(ticketsData) ? ticketsData : []);
+        } catch {
+          // ignore
+        }
+      }
     } catch {
       // Retain defaults
     }
   };
+
+  const pendingBill = useMemo(() => {
+    return residentBills.find((b) => b.status === "PENDING" || b.status === "OVERDUE");
+  }, [residentBills]);
+
+  const totalPendingAmount = useMemo(() => {
+    return residentBills
+      .filter((b) => b.status === "PENDING" || b.status === "OVERDUE")
+      .reduce((sum, b) => sum + (Number(b.total_amount) || 0), 0);
+  }, [residentBills]);
+
+  const myUnit = useMemo(() => {
+    return (
+      societyFlats.find((f) => f.id === Number(user?.flatId)) || {
+        wing: "A",
+        number: "101",
+        floor: 1,
+      }
+    );
+  }, [societyFlats, user]);
 
   useEffect(() => {
     setSelectedFlat(null);
@@ -182,39 +232,238 @@ export function CommandCenterPage() {
 
   return (
     <div className="space-y-8">
-      {/* Welcome Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold font-heading text-slate-900 dark:text-white">
-            Society Command Center
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Real-time financial telemetry, 3D architectural twin, and SHA-256 tamper-evident ledger.
-          </p>
-        </div>
+      {/* Resident Adaptive Simplified Dashboard */}
+      {user?.role === "RESIDENT" && !showFullTower ? (
+        <div className="space-y-6">
+          {/* Welcome & Flat Telemetry Banner */}
+          <div className="p-6 rounded-3xl bg-[var(--bg-surface-glass)] backdrop-blur-2xl border border-[var(--border-glass)] shadow-xl relative overflow-hidden">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <span className="text-[11px] font-mono uppercase text-[#14B8A6] font-semibold tracking-wider flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" /> Resident Portal • {societyName}
+                </span>
+                <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  Welcome back, {user?.fullName || "Resident"}
+                </h2>
+                <div className="flex items-center gap-2 mt-2 flex-wrap">
+                  <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/25">
+                    Flat {myUnit.wing}-{myUnit.number || user?.flatId || "101"}
+                  </span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Floor {myUnit.floor || 1} • Registered Homeowner
+                  </span>
+                </div>
+              </div>
 
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-2xl border text-xs font-mono font-medium ${
-              integrity.valid
-                ? "bg-[#14B8A6]/10 border-[#14B8A6]/30 text-[#14B8A6]"
-                : "bg-[#E11D48]/10 border-[#E11D48]/30 text-[#E11D48]"
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>{integrity.valid ? "Ledger Chain Untampered ✓" : "TAMPER ALERT BROKEN CHAIN"}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowFullTower(true)}
+                  className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-[var(--border-subtle)] text-slate-700 dark:text-slate-300 transition flex items-center gap-2"
+                >
+                  <Building className="w-4 h-4 text-[#F59E0B]" />
+                  Explore 3D Tower & Financials
+                </button>
+              </div>
+            </div>
           </div>
 
-          <button
-            onClick={handleVerifyIntegrity}
-            disabled={verifying}
-            className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm transition"
-            title="Verify SHA-256 Hash Chain"
-          >
-            <RefreshCw className={`w-4 h-4 ${verifying ? "animate-spin text-[#F59E0B]" : ""}`} />
-          </button>
+          {/* Outstanding Dues Hero Card */}
+          <div className="p-6 rounded-3xl bg-[var(--bg-surface-glass)] backdrop-blur-2xl border border-[var(--border-glass)] shadow-2xl relative overflow-hidden">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Current Maintenance Dues
+                  </span>
+                  {pendingBill ? (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#E11D48]/15 text-[#E11D48] border border-[#E11D48]/30">
+                      Payment Pending
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#14B8A6]/15 text-[#14B8A6] border border-[#14B8A6]/30">
+                      All Dues Cleared ✓
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-4xl font-extrabold font-mono text-slate-900 dark:text-white tabular-numbers">
+                  {formatINR(totalPendingAmount)}
+                </div>
+
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {pendingBill
+                    ? `Due Date: ${formatDate(pendingBill.due_date)} • Cycle: ${pendingBill.billing_cycle?.slice(0, 7) || "Current"}`
+                    : "Zero outstanding dues. All maintenance payments are up-to-date and ledger verified."}
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                {pendingBill ? (
+                  <button
+                    onClick={() => {
+                      setSelectedBillForPay(pendingBill);
+                      setPaymentModalOpen(true);
+                    }}
+                    className="py-3.5 px-6 rounded-2xl font-bold bg-gradient-to-r from-[#14B8A6] to-[#0D9488] hover:from-[#0D9488] hover:to-[#0F766E] text-white transition text-sm flex items-center justify-center gap-2.5 shadow-lg shadow-[#14B8A6]/25 active:scale-[0.98]"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    Pay {formatINR(totalPendingAmount)} via UPI (0% Fee)
+                  </button>
+                ) : (
+                  <Link
+                    to="/bills"
+                    className="py-3 px-5 rounded-2xl font-semibold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 text-slate-800 dark:text-white transition text-xs flex items-center justify-center gap-2 border border-[var(--border-subtle)]"
+                  >
+                    <Receipt className="w-4 h-4 text-[#14B8A6]" />
+                    View Receipt History
+                  </Link>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Services Grid */}
+          <div>
+            <h3 className="text-xs font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold mb-3">
+              Quick Resident Services
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              <Link
+                to="/bills"
+                className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[#14B8A6]/40 transition group shadow-sm flex flex-col justify-between h-28"
+              >
+                <div className="w-9 h-9 rounded-xl bg-[#14B8A6]/10 text-[#14B8A6] flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white block">Maintenance</span>
+                  <span className="text-[10px] text-slate-500">Bills & Receipts</span>
+                </div>
+              </Link>
+
+              <Link
+                to="/helpdesk"
+                className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[#F59E0B]/40 transition group shadow-sm flex flex-col justify-between h-28"
+              >
+                <div className="w-9 h-9 rounded-xl bg-[#F59E0B]/10 text-[#F59E0B] flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <Wrench className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white block">Helpdesk</span>
+                  <span className="text-[10px] text-slate-500">Plumber & Repairs</span>
+                </div>
+              </Link>
+
+              <Link
+                to="/governance"
+                className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-purple-500/40 transition group shadow-sm flex flex-col justify-between h-28"
+              >
+                <div className="w-9 h-9 rounded-xl bg-purple-500/10 text-purple-500 flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <Vote className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white block">AGM Voting</span>
+                  <span className="text-[10px] text-slate-500">Resolutions & Polls</span>
+                </div>
+              </Link>
+
+              <Link
+                to="/documents"
+                className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-blue-500/40 transition group shadow-sm flex flex-col justify-between h-28"
+              >
+                <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <FolderLock className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white block">Documents</span>
+                  <span className="text-[10px] text-slate-500">Notices & By-laws</span>
+                </div>
+              </Link>
+            </div>
+          </div>
+
+          {/* Active Helpdesk Tickets Section */}
+          <div className="p-6 rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-[#F59E0B]" />
+                My Service Requests & Tickets
+              </h3>
+              <Link to="/helpdesk" className="text-xs text-[#14B8A6] hover:underline font-medium flex items-center gap-1">
+                View All <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {residentTickets.length > 0 ? (
+              <div className="space-y-2.5">
+                {residentTickets.slice(0, 3).map((ticket) => (
+                  <div key={ticket.id} className="p-3.5 rounded-2xl bg-black/5 dark:bg-white/5 border border-[var(--border-subtle)] flex items-center justify-between gap-4">
+                    <div>
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white block">
+                        {ticket.subject}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        #{ticket.ticket_number || ticket.id} • {ticket.category}
+                      </span>
+                    </div>
+                    <StatusBadge status={ticket.status} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-6 text-xs text-slate-500 dark:text-slate-400">
+                No active tickets for Unit {myUnit.wing}-{myUnit.number || "101"}. All services are running smoothly!
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        /* Full Command Center View for Admins / Treasurers (or Resident when expanded) */
+        <>
+          {user?.role === "RESIDENT" && showFullTower && (
+            <div className="flex items-center justify-between pb-2">
+              <button
+                onClick={() => setShowFullTower(false)}
+                className="text-xs font-semibold text-[#14B8A6] hover:underline flex items-center gap-1.5"
+              >
+                ← Return to Simplified Resident Hub
+              </button>
+            </div>
+          )}
+
+          {/* Welcome Banner */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold font-heading text-slate-900 dark:text-white">
+                Society Command Center
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Real-time financial telemetry, 3D architectural twin, and SHA-256 tamper-evident ledger.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div
+                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-2xl border text-xs font-mono font-medium ${
+                  integrity.valid
+                    ? "bg-[#14B8A6]/10 border-[#14B8A6]/30 text-[#14B8A6]"
+                    : "bg-[#E11D48]/10 border-[#E11D48]/30 text-[#E11D48]"
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{integrity.valid ? "Ledger Chain Untampered ✓" : "TAMPER ALERT BROKEN CHAIN"}</span>
+              </div>
+
+              <button
+                onClick={handleVerifyIntegrity}
+                disabled={verifying}
+                className="p-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-sm transition"
+                title="Verify SHA-256 Hash Chain"
+              >
+                <RefreshCw className={`w-4 h-4 ${verifying ? "animate-spin text-[#F59E0B]" : ""}`} />
+              </button>
+            </div>
+          </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -544,21 +793,29 @@ export function CommandCenterPage() {
           </table>
         </div>
       </GlassCard>
+        </>
+      )}
 
       {/* Payment Modal */}
       <UpiPaymentModal
         isOpen={paymentModalOpen}
-        onClose={() => setPaymentModalOpen(false)}
-        bill={{
-          id: selectedFlat?.latest_bill_id || selectedFlat?.id || 1,
-          flat_number: `${selectedFlat?.wing || "A"}-${selectedFlat?.number || "101"}`,
-          total_amount:
-            selectedFlat?.numericAmount ||
-            (selectedFlat ? Number(String(selectedFlat.amount).replace(/[^0-9.-]+/g, "")) || 7590 : 7590),
+        onClose={() => {
+          setPaymentModalOpen(false);
+          setSelectedBillForPay(null);
         }}
+        bill={
+          selectedBillForPay || {
+            id: selectedFlat?.latest_bill_id || selectedFlat?.id || 1,
+            flat_number: `${selectedFlat?.wing || "A"}-${selectedFlat?.number || "101"}`,
+            total_amount:
+              selectedFlat?.numericAmount ||
+              (selectedFlat ? Number(String(selectedFlat.amount).replace(/[^0-9.-]+/g, "")) || 7590 : 7590),
+          }
+        }
         onSuccess={() => {
           loadData();
           setPaymentModalOpen(false);
+          setSelectedBillForPay(null);
         }}
       />
     </div>

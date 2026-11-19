@@ -21,6 +21,7 @@ import {
   TrendingUp,
   Globe,
   Layers,
+  MoreHorizontal,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useTheme } from "../../context/ThemeContext.jsx";
@@ -284,10 +285,56 @@ export function AppShell({ children }) {
         </header>
 
         {/* Dynamic Page Content */}
-        <main className="flex-1 p-6 md:p-8 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 md:p-8 max-w-7xl w-full mx-auto space-y-6 pb-24 lg:pb-8">
           {children}
         </main>
       </div>
+
+      {/* Mobile Ergonomic Bottom Navigation Bar (< lg screens) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-[var(--bg-canvas)]/85 backdrop-blur-2xl border-t border-[var(--border-glass)] shadow-[0_-8px_30px_rgba(0,0,0,0.3)] px-2 py-1.5 flex items-center justify-around safe-area-bottom">
+        {[
+          { label: "Home", path: "/", icon: LayoutDashboard },
+          { label: "Bills", path: "/bills", icon: Receipt },
+          { label: "Helpdesk", path: "/helpdesk", icon: Wrench },
+          { label: "Notices", path: "/documents", icon: FolderLock },
+        ].map((item) => {
+          const Icon = item.icon;
+          const isActive = location.pathname === item.path;
+
+          return (
+            <Link
+              key={item.path}
+              to={item.path}
+              className={`relative flex flex-col items-center justify-center py-1 px-3 rounded-2xl transition-all duration-200 ${
+                isActive
+                  ? "text-[#14B8A6] font-bold"
+                  : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              }`}
+            >
+              {isActive && (
+                <motion.div
+                  layoutId="bottomNavActiveTab"
+                  className="absolute inset-0 bg-[#14B8A6]/15 rounded-2xl border border-[#14B8A6]/30 -z-10 shadow-xs"
+                  transition={{ type: "spring", stiffness: 400, damping: 30 }}
+                />
+              )}
+              <Icon className={`w-5 h-5 mb-0.5 transition-transform ${isActive ? "scale-110 text-[#14B8A6]" : "text-slate-400"}`} />
+              <span className="text-[10px] tracking-tight">{item.label}</span>
+            </Link>
+          );
+        })}
+
+        {/* Menu / Drawer Toggle */}
+        <button
+          onClick={() => setMobileOpen(true)}
+          className={`flex flex-col items-center justify-center py-1 px-3 rounded-2xl transition-all ${
+            mobileOpen ? "text-[#F59E0B] font-bold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          }`}
+        >
+          <Menu className="w-5 h-5 mb-0.5 text-slate-400" />
+          <span className="text-[10px] tracking-tight">Menu</span>
+        </button>
+      </nav>
     </div>
   );
 }
