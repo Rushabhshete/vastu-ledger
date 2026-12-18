@@ -13,7 +13,10 @@ describe("Killer Feature 4: Direct Sovereign Zero-Fee UPI Payment Gateway & Webh
   let testSessionRef;
   const testUtr = "777123456789";
 
+  const previousWebhookSecret = process.env.GATEWAY_WEBHOOK_SECRET;
+
   beforeAll(async () => {
+    process.env.GATEWAY_WEBHOOK_SECRET = crypto.randomBytes(32).toString("hex");
     residentToken = jwt.sign(
       { sub: 5, email: "rajesh@vastuledger.in", role: "RESIDENT", societyId: 1, flatId: 1 },
       security.jwt.accessSecret,
@@ -34,6 +37,8 @@ describe("Killer Feature 4: Direct Sovereign Zero-Fee UPI Payment Gateway & Webh
   });
 
   afterAll(async () => {
+    if (previousWebhookSecret === undefined) delete process.env.GATEWAY_WEBHOOK_SECRET;
+    else process.env.GATEWAY_WEBHOOK_SECRET = previousWebhookSecret;
     if (testSessionRef) {
       await pool.execute("DELETE FROM upi_payment_sessions WHERE reference_id = ?", [testSessionRef]);
     }
@@ -89,7 +94,7 @@ describe("Killer Feature 4: Direct Sovereign Zero-Fee UPI Payment Gateway & Webh
     };
 
     const rawBody = JSON.stringify(payload);
-    const secret = process.env.GATEWAY_WEBHOOK_SECRET || security.jwt.accessSecret;
+    const secret = process.env.GATEWAY_WEBHOOK_SECRET;
     const signature = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
 
     const res = await request(app)
@@ -132,6 +137,7 @@ describe("Killer Feature 4: Direct Sovereign Zero-Fee UPI Payment Gateway & Webh
 
     const res = await request(app)
       .post("/api/billing/upi/webhook")
+      .set("X-Webhook-Signature", crypto.createHmac("sha256", process.env.GATEWAY_WEBHOOK_SECRET).update(JSON.stringify(payload)).digest("hex"))
       .send(payload);
 
     expect(res.status).toBe(200);

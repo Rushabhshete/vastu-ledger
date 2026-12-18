@@ -42,7 +42,7 @@
 
 ## Operational Verification & Fixes Completed
 
-- [x] **Database & Auth Integration**: Verified MySQL connection pool with `Rush@1808` credentials on `vastuledger` database. Auto-rehash to bcrypt active; verified 200 SUCCESS on all 4 demo accounts (`admin@vastuledger.in`, `treasurer@vastuledger.in`, `committee1@vastuledger.in`, `rajesh@vastuledger.in` with password `Vastu@2026`).
+- [x] **Database & Auth Integration**: Verified MySQL connection pool with locally configured credentials on `vastuledger` database. Auto-rehash to bcrypt active; verified 200 SUCCESS on all 4 demo accounts (`admin@vastuledger.in`, `treasurer@vastuledger.in`, `committee1@vastuledger.in`, `rajesh@vastuledger.in` with password `Vastu@2026`).
 - [x] **Full Dual-Palette Theme Switching**:
   - Registered `@custom-variant dark (&:where(.dark, .dark *));` in `src/index.css` for Tailwind CSS v4 class-based toggling.
   - Defined CSS variables for Obsidian Dark (`#0B0F17`) and Limestone Light (`#F7F5F0`) with elevated card backgrounds, borders, and text contrasts.

@@ -120,7 +120,7 @@ export function App() {
               <Route
                 path="/platform/societies"
                 element={
-                  <ProtectedRoute allowedRoles={["SUPERADMIN", "ADMIN"]}>
+                  <ProtectedRoute allowedRoles={["SUPERADMIN"]}>
                     <AppShell>
                       <PlatformSocietiesPage />
                     </AppShell>

@@ -14,7 +14,12 @@ const __dirname = path.dirname(__filename);
 const app = express();
 
 // Core middleware
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({
+  limit: "2mb",
+  verify: (req, _res, buffer) => {
+    if (req.originalUrl.split("?")[0] === "/api/billing/upi/webhook") req.rawBody = Buffer.from(buffer);
+  },
+}));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(
@@ -22,9 +27,33 @@ app.use(
     crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
+const allowedOrigins = [
+  process.env.CORS_ORIGIN,
+  "http://localhost:5173",
+  "http://localhost:3000",
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+].filter(Boolean);
+
 app.use(
   cors({
-    origin:      process.env.CORS_ORIGIN || "http://localhost:5173",
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (
+        process.env.NODE_ENV === "development" ||
+        allowedOrigins.includes(origin) ||
+        origin.startsWith("http://localhost") ||
+        origin.startsWith("https://localhost") ||
+        origin.startsWith("capacitor://") ||
+        origin.startsWith("http://10.") ||
+        origin.startsWith("http://192.168.") ||
+        origin.startsWith("http://172.")
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error("CORS not allowed"), false);
+    },
     credentials: true,
   })
 );

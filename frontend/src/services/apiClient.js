@@ -19,8 +19,14 @@ const apiClient = axios.create({
   },
 });
 
-// Request interceptor: attach Bearer token and active society context
+// Request interceptor: attach dynamic base URL, Bearer token and active society context
 apiClient.interceptors.request.use((config) => {
+  if (typeof window !== "undefined") {
+    const customBase = localStorage.getItem("vl_api_base_url");
+    if (customBase) {
+      config.baseURL = customBase;
+    }
+  }
   if (accessTokenInMemory) {
     config.headers.Authorization = `Bearer ${accessTokenInMemory}`;
   }
@@ -67,8 +73,9 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
+        const currentBase = (typeof window !== "undefined" && localStorage.getItem("vl_api_base_url")) || ENV.API_BASE_URL;
         const { data } = await axios.post(
-          `${ENV.API_BASE_URL}/auth/refresh`,
+          `${currentBase}/auth/refresh`,
           {},
           { withCredentials: true }
         );

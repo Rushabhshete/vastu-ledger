@@ -57,7 +57,7 @@ export async function listSocieties(req, res) {
 }
 
 export async function getSociety(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const society = await societyModel.findById(socId);
   if (!society) return fail(res, "Society not found", 404);
   return success(res, society);
@@ -73,7 +73,7 @@ export async function createSociety(req, res) {
 }
 
 export async function updateSociety(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
   }
@@ -83,7 +83,7 @@ export async function updateSociety(req, res) {
 }
 
 export async function getTopology(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const topology = await societyModel.getTopology(socId);
   if (!topology) return fail(res, "Society not found", 404);
   return success(res, topology);
@@ -91,13 +91,13 @@ export async function getTopology(req, res) {
 
 // Wing Handlers
 export async function listWings(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const wings = await wingModel.listBySociety(socId);
   return success(res, wings);
 }
 
 export async function createWing(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
   }
@@ -107,7 +107,7 @@ export async function createWing(req, res) {
 }
 
 export async function updateWing(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const wingId = Number(req.params.wingId);
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
@@ -118,7 +118,7 @@ export async function updateWing(req, res) {
 }
 
 export async function deleteWing(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const wingId = Number(req.params.wingId);
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
@@ -129,36 +129,36 @@ export async function deleteWing(req, res) {
 
 // Flat Handlers (Auto-Generate & Single Entity Alteration)
 export async function autoGenerateFlats(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
   }
   const result = await flatModel.bulkAutoGenerate({
-    societyId: socId,
     ...req.body,
+    societyId: socId,
   });
   const allFlats = await flatModel.listFlats(socId, { wingId: req.body.wingId });
   return success(res, { ...result, flats: allFlats }, `Successfully generated ${result.insertedCount} flats`);
 }
 
 export async function listFlats(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const flats = await flatModel.listFlats(socId, req.query);
   return success(res, flats);
 }
 
 export async function createFlat(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
   }
-  const id = await flatModel.createFlat({ societyId: socId, ...req.body });
+  const id = await flatModel.createFlat({ ...req.body, societyId: socId });
   const flat = await flatModel.findById(id, socId);
   return success(res, flat, "Flat created successfully", 201);
 }
 
 export async function updateFlat(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const flatId = Number(req.params.flatId);
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);
@@ -175,7 +175,7 @@ export async function updateFlat(req, res) {
 }
 
 export async function deleteFlat(req, res) {
-  const socId = Number(req.params.id);
+  const socId = req.societyId;
   const flatId = Number(req.params.flatId);
   if (!req.user?.isSuperadmin && req.societyRole !== "ADMIN") {
     return fail(res, "Forbidden", 403);

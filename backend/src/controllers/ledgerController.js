@@ -78,13 +78,13 @@ export async function createExpense(req, res) {
 
 export async function approveExpense(req, res) {
   const expenseId = Number(req.params.id);
-  const result = await ledgerService.approveExpense(expenseId, req.user.id);
+  const result = await ledgerService.approveExpense(expenseId, req.user.id, req.societyId);
   return success(res, result, "Vendor expense approved and recorded to ledger");
 }
 
 export async function rejectExpense(req, res) {
   const expenseId = Number(req.params.id);
-  const result = await ledgerService.rejectExpense(expenseId, req.user.id, req.body.rejectionReason);
+  const result = await ledgerService.rejectExpense(expenseId, req.user.id, req.body.rejectionReason, req.societyId);
   return success(res, result, "Vendor expense rejected");
 }
 

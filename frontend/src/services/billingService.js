@@ -62,3 +62,8 @@ export async function getUpiSessionStatus(referenceId) {
   const { data } = await apiClient.get(`/billing/upi/session/${referenceId}`);
   return data.data;
 }
+
+export async function confirmUpiSession({ referenceId, utr }) {
+  const { data } = await apiClient.post("/billing/upi/confirm-session", { referenceId, utr });
+  return data.data;
+}

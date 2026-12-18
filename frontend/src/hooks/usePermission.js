@@ -9,7 +9,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 export function usePermission(...roles) {
   const { user } = useAuth();
   if (!user) return false;
-  return roles.includes(user.role);
+  return Boolean(user.isSuperadmin) || roles.includes(user.role);
 }
 
 export function useIsAdmin() {

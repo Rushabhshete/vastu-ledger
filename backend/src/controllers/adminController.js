@@ -116,117 +116,35 @@ export const createUserSchema = z.object({
   password: z.string().min(8, "Password must be at least 8 characters"),
   fullName: z.string().min(1, "Full name is required"),
   role:     z.enum(["ADMIN", "TREASURER", "COMMITTEE", "RESIDENT"]),
-  flatId:   z.preprocess((val) => (val === "" || val === undefined ? null : Number(val)), z.number().int().positive().optional().nullable()),
+  flatId:   z.preprocess((val) => (val === undefined ? undefined : val === "" || val === null ? null : Number(val)), z.number().int().positive().optional().nullable()),
 });
 
 export const updateUserSchema = z.object({
   fullName: z.string().min(1).optional(),
   role:     z.enum(["ADMIN", "TREASURER", "COMMITTEE", "RESIDENT"]).optional(),
-  flatId:   z.preprocess((val) => (val === "" || val === undefined ? null : Number(val)), z.number().int().positive().optional().nullable()),
+  flatId:   z.preprocess((val) => (val === undefined ? undefined : val === "" || val === null ? null : Number(val)), z.number().int().positive().optional().nullable()),
   isActive: z.boolean().optional(),
 });
 
-export async function createUser(req, res, next) {
+export async function createUser(req, res) {
   const { email, password, fullName, role, flatId } = req.body;
-  const societyId = req.societyId || 1;
-  const existing = await userModel.findByEmail(email);
-  if (existing) {
-    const err = new Error("Email already registered");
-    err.status = 409;
-    err.title = "Conflict";
-    return next(err);
-  }
-
   const { hashPassword } = await import("../services/authService.js");
-  const passwordHash = await hashPassword(password);
-  const id = await userModel.createUser({ email, passwordHash, fullName, role, flatId });
-
-  if (societyId) {
-    await pool.execute(
-      "INSERT INTO society_memberships (society_id, user_id, role, flat_id) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role), flat_id = VALUES(flat_id)",
-      [societyId, id, role, flatId || null]
-    );
-  }
-
-  req.auditEntity = { type: "user", id, details: { email, role, flatId } };
+  const id = await userModel.createTenantUser({ societyId: req.societyId, email,
+    passwordHash: await hashPassword(password), fullName, role, flatId });
   return created(res, { id, email, fullName, role, flatId }, "User created");
 }
 
-export async function updateUser(req, res, next) {
-  const id = Number(req.params.id);
-
-  const target = await userModel.findById(id);
-  if (!target) {
-    const err = new Error("User not found");
-    err.status = 404;
-    err.title = "Not Found";
-    return next(err);
-  }
-
-  // Security guard: Only SuperAdmin can modify another SuperAdmin
-  if (target.is_superadmin && !req.user?.isSuperadmin) {
-    const err = new Error("Security Violation: You do not have permission to modify a Platform SuperAdmin account.");
-    err.status = 403;
-    err.title = "Forbidden";
-    return next(err);
-  }
-
-  const fields = { ...req.body };
-  delete fields.password;
-  delete fields.email;
-
-  if (Object.keys(fields).length === 0) {
-    const err = new Error("No fields to update");
-    err.status = 400;
-    err.title = "Bad Request";
-    return next(err);
-  }
-
-  await userModel.updateUser(id, fields);
-  const updated = await userModel.findById(id);
-  const { password_hash, ...safe } = updated;
-
-  req.auditEntity = { type: "user", id, details: fields };
-  return success(res, safe, "User updated");
+export async function updateUser(req, res) {
+  const user = await userModel.updateTenantUser(Number(req.params.id), req.societyId,
+    req.body, req.user.isSuperadmin);
+  return success(res, user, "Society membership updated");
 }
 
-export async function deleteUser(req, res, next) {
+export async function deleteUser(req, res) {
   const id = Number(req.params.id);
-
-  if (req.user.id === id) {
-    const err = new Error("You cannot delete your own account");
-    err.status = 400;
-    err.title = "Bad Request";
-    return next(err);
-  }
-
-  const exists = await userModel.findById(id);
-  if (!exists) {
-    const err = new Error("User not found");
-    err.status = 404;
-    err.title = "Not Found";
-    return next(err);
-  }
-
-  // 1. Strict SuperAdmin protection: SuperAdmins are completely immutable
-  if (exists.is_superadmin) {
-    const err = new Error("Security Violation: Platform Owner (SuperAdmin) accounts are immutable and cannot be deleted.");
-    err.status = 403;
-    err.title = "Forbidden";
-    return next(err);
-  }
-
-  // 2. A regular Admin cannot delete another Admin
-  if (exists.role === "ADMIN" && !req.user?.isSuperadmin) {
-    const err = new Error("Forbidden: Only Platform SuperAdmin can delete an Administrator account.");
-    err.status = 403;
-    err.title = "Forbidden";
-    return next(err);
-  }
-
-  await userModel.deleteUser(id);
-  req.auditEntity = { type: "user", id, details: { email: exists.email } };
-  return success(res, null, "User deleted");
+  if (Number(req.user.id) === id) return fail(res, "You cannot remove your own membership", 400);
+  await userModel.removeTenantUser(id, req.societyId, req.user.isSuperadmin);
+  return success(res, null, "User removed from this society");
 }
 
 /* ------------------------------------------------------------------ */
@@ -284,8 +202,8 @@ export async function updateFlat(req, res, next) {
     return next(err);
   }
 
-  await flatModel.updateFlat(id, dbFields);
-  const updated = await flatModel.findById(id);
+  await flatModel.updateFlat(id, req.societyId, dbFields);
+  const updated = await flatModel.findById(id, req.societyId);
   if (!updated) {
     const err = new Error("Flat not found");
     err.status = 404;
@@ -300,7 +218,7 @@ export async function updateFlat(req, res, next) {
 export async function deleteFlat(req, res, next) {
   const id = Number(req.params.id);
 
-  const exists = await flatModel.findById(id);
+  const exists = await flatModel.findById(id, req.societyId);
   if (!exists) {
     const err = new Error("Flat not found");
     err.status = 404;
@@ -308,7 +226,7 @@ export async function deleteFlat(req, res, next) {
     return next(err);
   }
 
-  await flatModel.deleteFlat(id);
+  await flatModel.deleteFlat(id, req.societyId);
   req.auditEntity = { type: "flat", id, details: { wing: exists.wing, number: exists.number } };
   return success(res, null, "Flat deleted");
 }

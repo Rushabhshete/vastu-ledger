@@ -1,79 +1,38 @@
 import pool from "../config/db.js";
 
-/**
- * Tenant Isolation Middleware (Multi-Tenant Architecture)
- * Validates and attaches the active society_id, societyRole, and flatId to req.
- * If user is SUPERADMIN, grants full access across all societies.
- */
-export default async function requireTenant(req, res, next) {
+/** Bind authorization and every downstream role/flat check to one explicit tenant. */
+export default async function requireTenant(req, _res, next) {
   try {
-    const headerSocId = req.headers["x-society-id"];
-    const querySocId = req.query.society_id;
-    const paramSocId = req.params.societyId || req.params.id;
-
-    let targetSocietyId = Number(headerSocId || paramSocId || querySocId);
-
-    // If no explicit society requested, fallback to default (Society 1)
-    if (!targetSocietyId || isNaN(targetSocietyId)) {
-      targetSocietyId = 1;
+    if (!req.user) throw Object.assign(new Error("Authentication required"), { status: 401 });
+    const requested = [req.params.societyId, req.headers["x-society-id"], req.query.society_id]
+      .filter(value => value !== undefined);
+    if (!requested.length || requested.some(value => typeof value !== "string" || !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+      throw Object.assign(new Error("A valid society ID is required"), { status: 400 });
     }
-
-    // 1. SuperAdmin bypass: platform owner can access any society
-    if (req.user?.isSuperadmin) {
-      req.societyId = targetSocietyId;
-      req.societyRole = "ADMIN"; // SuperAdmin acts as Admin inside any tenant
-      return next();
+    const societyId = Number(requested[0]);
+    if (requested.some(value => Number(value) !== societyId)) {
+      throw Object.assign(new Error("Conflicting society IDs"), { status: 400 });
     }
-
-    // 2. Regular user: verify membership in this society (Option 1B)
-    const [memberships] = await pool.query(
-      `SELECT sm.society_id, sm.role, sm.flat_id, s.status, s.name as society_name
-       FROM society_memberships sm
-       JOIN societies s ON sm.society_id = s.id
-       WHERE sm.user_id = ? AND sm.society_id = ?`,
-      [req.user.id, targetSocietyId]
-    );
-
-    let activeMember = memberships[0];
-
-    // Graceful recovery: If user does not belong to the requested header society (e.g. stale localStorage from another user),
-    // automatically fallback to their primary authorized society instead of returning 403
-    if (!activeMember) {
-      const [fallbackMemberships] = await pool.query(
-        `SELECT sm.society_id, sm.role, sm.flat_id, s.status, s.name as society_name
-         FROM society_memberships sm
-         JOIN societies s ON sm.society_id = s.id
-         WHERE sm.user_id = ?
-         ORDER BY sm.society_id ASC
-         LIMIT 1`,
-        [req.user.id]
-      );
-
-      if (fallbackMemberships.length > 0) {
-        activeMember = fallbackMemberships[0];
-        targetSocietyId = activeMember.society_id;
-      } else {
-        return res.status(403).json({
-          success: false,
-          message: "Forbidden: You are not an authorized member of any housing society.",
-        });
-      }
+    const [rows] = await pool.query(
+      `SELECT s.id AS society_id, s.name AS society_name, s.status,
+              u.is_superadmin, u.is_active, sm.role, sm.flat_id
+       FROM societies s JOIN users u ON u.id = ?
+       LEFT JOIN society_memberships sm ON sm.user_id = u.id AND sm.society_id = s.id
+       WHERE s.id = ?`, [req.user.id, societyId]);
+    const member = rows[0];
+    if (!member || !member.is_active || (!member.is_superadmin && !member.role)) {
+      throw Object.assign(new Error("Forbidden: no membership in this society"), { status: 403, title: "Forbidden" });
     }
-
-    if (activeMember.status === "SUSPENDED") {
-      return res.status(403).json({
-        success: false,
-        message: "This society account is currently suspended. Please contact the platform owner.",
-      });
+    if (member.status === "SUSPENDED" && !member.is_superadmin) {
+      throw Object.assign(new Error("This society is suspended"), { status: 403, title: "Forbidden" });
     }
-
-    req.societyId = targetSocietyId;
-    req.societyRole = activeMember.role;
-    req.flatId = activeMember.flat_id;
-    req.societyName = activeMember.society_name;
-
+    req.societyId = societyId;
+    req.societyRole = member.is_superadmin ? "ADMIN" : member.role;
+    req.flatId = member.flat_id ?? null;
+    req.societyName = member.society_name;
+    // Legacy controllers read req.user: replace global JWT claims with current membership.
+    req.user = { ...req.user, role: req.societyRole, flatId: req.flatId,
+      isSuperadmin: Boolean(member.is_superadmin) };
     next();
-  } catch (err) {
-    next(err);
-  }
+  } catch (err) { next(err); }
 }

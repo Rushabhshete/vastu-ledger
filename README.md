@@ -198,8 +198,9 @@ mysql -u root -p vastuledger < backend/src/models/seed.sql
 ### 2. Backend Setup
 ```bash
 cd backend
-cp .env.example .env
-# Edit .env with your DB credentials if required
+npm run secrets:init
+# Set database credentials in the generated backend/.env.
+# Existing .env files are preserved; configure their secrets manually.
 npm install
 npm run dev
 # Server starts on http://localhost:5000
@@ -226,3 +227,71 @@ Runs Vitest test runner verifying:
 - RBAC 403 Forbidden enforcement for role escalation attempts
 - SHA-256 ledger row hash calculation and tamper detection
 - Maker-Checker threshold approval enforcement
+
+
+## UPI payment verification
+
+Resident-entered UTRs are payment claims with `SUBMITTED` status. They do not mark
+bills paid or create ledger credits. A treasurer must verify them against bank records.
+
+Automatic settlement requires a bank/provider integration that sends JSON to
+`POST /api/billing/upi/webhook` with an `X-Webhook-Signature` header containing the
+hex HMAC-SHA256 of the exact request body bytes. Configure its dedicated shared
+secret as `GATEWAY_WEBHOOK_SECRET` in the backend environment; an empty value
+disables automatic settlement. JWT secrets are never used for webhook verification.
+This is a callback contract, not a built-in connection to any payment provider.
+
+Callbacks must include a session `referenceId`, a numeric-string UTR of 10–22 digits,
+an explicit successful `status`, and an INR `amount` matching both session and bill
+(to two decimal places). If supplied, `currency` must be `INR`. Settlement commits
+session, reconciliation, bill, and ledger changes in one transaction. Repeated
+callbacks for the same settled payment do not create another ledger entry.
+
+
+## Society authorization
+
+Tenant API requests must identify a society using `X-Society-Id` (or the society
+URL parameter). Conflicting identifiers and unauthorized memberships are rejected;
+the server never silently switches a request to another society. Permissions and
+flat assignments come from the selected society membership on every request.
+
+User administration changes the selected society membership. Removing a user
+removes that society's access while keeping the global account and history.
+A society admin cannot change global profile fields for an account shared with
+other societies; those changes require Platform SuperAdmin.
+
+
+## Secret configuration and rotation
+
+The API requires independent random `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`
+values (at least 32 characters), plus a random 64-character hexadecimal
+`ENCRYPTION_KEY`. Missing keys, known example values, malformed encryption keys,
+and reused JWT secrets stop startup. Production also requires `DB_PASSWORD`.
+Deployment environment values take precedence over a local `.env` file.
+
+For a fresh installation, `npm run secrets:init` in `backend` writes random secrets
+to the ignored `.env` without displaying them. It refuses to overwrite an existing
+file. Use your deployment secret manager for hosted environments.
+
+A database credential was previously present in tracked files. Removing it from
+the current files does not revoke it or remove it from Git history. Rotate that
+credential in MySQL and update the local/deployment configuration. This change
+neither rewrites repository history nor changes the database account password.
+
+Rotate exposed JWT secrets to invalidate existing tokens and require users to sign
+in again. Do not replace an encryption key blindly: existing encrypted fields must
+be decrypted with the old key and re-encrypted using the replacement. Back up the
+database and retain the old key securely until that migration is complete.
+
+
+## Financial approvals and reconciliation
+
+Expenses above the maker-checker threshold require a different reviewer from the
+creator, including when the creator is an administrator. Approval and rejection
+are scoped to the selected society and accept only pending expenses.
+
+Expense posting and its ledger debit commit together. Payment verification commits
+the reconciliation, bill, checkout status, and ledger credit together. The payment
+must match the full bill amount. Bank-statement batches require real UTRs and are
+all-or-nothing: a failed item rolls back the batch. Notifications are sent after
+commit. Duplicate approval or reconciliation requests cannot post a second entry.

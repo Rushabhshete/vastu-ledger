@@ -2,7 +2,7 @@ import * as billingModel from "../models/billingModel.js";
 import * as ledgerModel from "../models/ledgerModel.js";
 import * as flatModel from "../models/flatModel.js";
 import { notifyUpiSubmitted, notifyPaymentVerified } from "./notificationService.js";
-import { computeRowHash, GENESIS_HASH } from "../utils/ledgerHash.js";
+import { financialTransaction } from "../utils/financialTransaction.js";
 import { parseRawBankStatement } from "../utils/bankStatementParser.js";
 
 /**
@@ -46,58 +46,69 @@ export async function submitUtr({ billId, utr, amount, submittedBy, societyId = 
 /**
  * Treasurer verifies a UTR — marks bill PAID and creates a hash-chained CREDIT ledger entry scoped to the society.
  */
-export async function verifyAndReconcile(reconciliationId, verifiedBy) {
-  const rec = await billingModel.findUpiRecById(reconciliationId);
-  if (!rec) throw Object.assign(new Error("Reconciliation record not found"), { status: 404 });
-  if (rec.status !== "SUBMITTED") throw Object.assign(new Error("Already processed"), { status: 409 });
+function money(value) {
+  if (!/^\d+(?:\.\d{1,2})?$/.test(String(value ?? ""))) return null;
+  const paise = Math.round(Number(value) * 100);
+  return Number.isSafeInteger(paise) && paise > 0 ? paise : null;
+}
 
-  const bill = await billingModel.findBillById(rec.bill_id);
-  if (!bill) throw Object.assign(new Error("Bill not found"), { status: 404 });
-
-  const societyId = bill.society_id || rec.society_id || 1;
-
-  // 1. Mark UTR verified
-  await billingModel.verifyUtr(reconciliationId, verifiedBy);
-
-  // 2. Mark bill PAID
-  await billingModel.updateBillStatus(bill.id, "PAID");
-
-  // 3. Create hash-chained ledger CREDIT entry FOR THIS SOCIETY with atomic hash chaining
-  const tx = await ledgerModel.appendTransaction({
-    societyId,
-    transactionType: "CREDIT",
-    category: "MAINTENANCE",
-    referenceType: "upi_reconciliation",
-    referenceId: reconciliationId,
-    description: `Maintenance payment verified — Bill #${bill.id}`,
-    amount: Number(rec.amount),
-    createdBy: verifiedBy,
-  });
-
-  // 4. Notify resident of receipt issuance
-  if (rec.submitted_by) {
-    try {
-      const flatNumber =
-        bill.wing && bill.flat_number ? `Flat ${bill.wing}-${bill.flat_number}` : `Bill #${bill.id}`;
-      await notifyPaymentVerified({
-        societyId,
-        userId: rec.submitted_by,
-        amount: rec.amount,
-        billId: bill.id,
-        flatNumber,
-      });
-    } catch {
-      // Non-blocking notification failure
-    }
+async function reconcileItem(conn, { reconciliationId, billId, amount, extractedUtr }, verifiedBy, societyId) {
+  let rec;
+  if (reconciliationId) {
+    const [rows] = await conn.execute(
+      "SELECT * FROM upi_reconciliations WHERE id = ? AND society_id = ? FOR UPDATE", [reconciliationId, societyId]);
+    rec = rows[0];
+    if (!rec) throw Object.assign(new Error("Reconciliation not found in this society"), { status: 404 });
+    if (rec.status !== "SUBMITTED") throw Object.assign(new Error("Payment already processed"), { status: 409 });
+    if (billId && Number(billId) !== Number(rec.bill_id)) throw Object.assign(new Error("Reconciliation bill mismatch"), { status: 409 });
+    billId = rec.bill_id;
   }
+  const [bills] = await conn.execute(
+    "SELECT * FROM maintenance_bills WHERE id = ? AND society_id = ? FOR UPDATE", [billId, societyId]);
+  const bill = bills[0];
+  if (!bill) throw Object.assign(new Error("Bill not found in this society"), { status: 404 });
+  if (!["PENDING", "OVERDUE"].includes(bill.status)) throw Object.assign(new Error("Bill already paid or unavailable"), { status: 409 });
+  const paise = money(rec ? rec.amount : amount);
+  if (!paise || paise !== money(bill.total_amount) || (amount !== undefined && money(amount) !== paise)) {
+    throw Object.assign(new Error("Payment amount must match the full outstanding bill"), { status: 409 });
+  }
+  if (rec && !/^\d{10,22}$/.test(rec.utr)) throw Object.assign(new Error("A valid bank UTR is required"), { status: 400 });
+  if (rec && extractedUtr && rec.utr !== extractedUtr) throw Object.assign(new Error("Bank reference mismatch"), { status: 409 });
+  if (!rec) {
+    if (typeof extractedUtr !== "string" || !/^\d{10,22}$/.test(extractedUtr)) {
+      throw Object.assign(new Error("A real bank UTR is required"), { status: 400 });
+    }
+    const [inserted] = await conn.execute(
+      "INSERT INTO upi_reconciliations (society_id, bill_id, utr, amount, submitted_by, status) VALUES (?, ?, ?, ?, NULL, 'SUBMITTED')",
+      [societyId, bill.id, extractedUtr, paise / 100]);
+    rec = { id: inserted.insertId, utr: extractedUtr, amount: paise / 100 };
+  }
+  const tx = await ledgerModel.appendTransaction({ societyId, transactionType: "CREDIT", category: "MAINTENANCE",
+    referenceType: "upi_reconciliation", referenceId: rec.id,
+    description: `Maintenance payment verified - Bill #${bill.id} (UTR: ${rec.utr})`,
+    amount: paise / 100, createdBy: verifiedBy }, conn);
+  await conn.execute(
+    "UPDATE upi_reconciliations SET status = 'VERIFIED', verified_by = ?, reconciled_at = NOW() WHERE id = ? AND society_id = ? AND status = 'SUBMITTED'",
+    [verifiedBy, rec.id, societyId]);
+  await conn.execute("UPDATE maintenance_bills SET status = 'PAID' WHERE id = ? AND society_id = ?", [bill.id, societyId]);
+  // Keep an open checkout in sync with manual/bank-statement verification.
+  await conn.execute("UPDATE upi_payment_sessions SET status = 'SUCCESS', utr = ?, paid_at = NOW() WHERE bill_id = ? AND society_id = ? AND status = 'PENDING'",
+    [rec.utr, bill.id, societyId]);
+  return { ledgerId: tx.insertId, billId: bill.id, reconciliationId: rec.id, amount: paise / 100,
+    balance: tx.balanceAfter, societyId, submittedBy: rec.submitted_by };
+}
 
-  return {
-    ledgerId: tx.insertId,
-    billId: bill.id,
-    amount: rec.amount,
-    balance: tx.balanceAfter,
-    societyId,
-  };
+async function notifyReconciled(result) {
+  if (!result.submittedBy) return;
+  try { await notifyPaymentVerified({ societyId: result.societyId, userId: result.submittedBy,
+    amount: result.amount, billId: result.billId, flatNumber: `Bill #${result.billId}` }); }
+  catch { /* Financial commit is independent of notification delivery. */ }
+}
+
+export async function verifyAndReconcile(reconciliationId, verifiedBy, societyId) {
+  const result = await financialTransaction(societyId, conn => reconcileItem(conn, { reconciliationId }, verifiedBy, societyId));
+  await notifyReconciled(result);
+  return result;
 }
 
 /**
@@ -289,88 +300,17 @@ export async function previewBankStatement({ fileBuffer, originalFilename, socie
 /**
  * Commits a batch of bank statement matches to the ledger atomically.
  */
-export async function batchReconcileBankStatement({ items, societyId = 1, verifiedBy }) {
-  if (!Array.isArray(items) || items.length === 0) {
-    throw Object.assign(new Error("No items selected for reconciliation"), { status: 400 });
-  }
-
-  const reconciledResults = [];
-  let totalReconciledAmount = 0;
-
-  for (const item of items) {
-    if (item.reconciliationId) {
-      // Direct UTR reconciliation
-      const res = await verifyAndReconcile(item.reconciliationId, verifiedBy);
-      reconciledResults.push({
-        billId: res.billId,
-        reconciliationId: item.reconciliationId,
-        amount: res.amount,
-        ledgerId: res.ledgerId,
-      });
-      totalReconciledAmount += Number(res.amount);
-    } else if (item.billId) {
-      // Smart match reconciliation (resident had not submitted UTR)
-      const bill = await billingModel.findBillById(item.billId, societyId);
-      if (!bill) continue;
-      if (bill.status === "PAID") continue;
-
-      const amt = Number(item.amount);
-      const utrStr = item.extractedUtr || `BANK-REC-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-
-      // 1. Create upi_reconciliations record directly with VERIFIED status
-      const recId = await billingModel.insertUpiReconciliation({
-        societyId,
-        billId: bill.id,
-        utr: utrStr,
-        amount: amt,
-        submittedBy: bill.user_id || null,
-      });
-      await billingModel.verifyUtr(recId, verifiedBy);
-
-      // 2. Mark bill PAID
-      await billingModel.updateBillStatus(bill.id, "PAID");
-
-      // 3. Append to SHA-256 hash-chained ledger
-      const flatLabel = bill.wing && bill.flat_number ? `Flat ${bill.wing}-${bill.flat_number}` : `Bill #${bill.id}`;
-      const tx = await ledgerModel.appendTransaction({
-        societyId,
-        transactionType: "CREDIT",
-        category: "MAINTENANCE",
-        referenceType: "upi_reconciliation",
-        referenceId: recId,
-        description: `Bank Statement Auto-Reconciled — ${flatLabel} (${utrStr})`,
-        amount: amt,
-        createdBy: verifiedBy,
-      });
-
-      // 4. Notify resident if associated
-      if (bill.user_id) {
-        try {
-          await notifyPaymentVerified({
-            societyId,
-            userId: bill.user_id,
-            amount: amt,
-            billId: bill.id,
-            flatNumber: flatLabel,
-          });
-        } catch {
-          // Non-blocking notification
-        }
-      }
-
-      reconciledResults.push({
-        billId: bill.id,
-        reconciliationId: recId,
-        amount: amt,
-        ledgerId: tx.insertId,
-      });
-      totalReconciledAmount += amt;
+export async function batchReconcileBankStatement({ items, societyId, verifiedBy }) {
+  if (!Array.isArray(items) || !items.length) throw Object.assign(new Error("No items selected for reconciliation"), { status: 400 });
+  const results = await financialTransaction(societyId, async conn => {
+    const settled = [];
+    for (const item of items) {
+      if (!item.reconciliationId && !item.billId) throw Object.assign(new Error("A bill or reconciliation is required"), { status: 400 });
+      settled.push(await reconcileItem(conn, item, verifiedBy, societyId));
     }
-  }
-
-  return {
-    reconciledCount: reconciledResults.length,
-    totalAmount: totalReconciledAmount,
-    reconciledResults,
-  };
+    return settled;
+  });
+  for (const result of results) await notifyReconciled(result);
+  return { reconciledCount: results.length, totalAmount: results.reduce((sum, result) => sum + Math.round(result.amount * 100), 0) / 100,
+    reconciledResults: results };
 }

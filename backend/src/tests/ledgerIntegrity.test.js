@@ -5,6 +5,12 @@ import * as configModel from "../models/configModel.js";
 import * as expenseModel from "../models/expenseModel.js";
 import * as ledgerModel from "../models/ledgerModel.js";
 
+vi.mock("../config/db.js", () => ({ default: { getConnection: vi.fn(async () => ({
+  beginTransaction: vi.fn(), commit: vi.fn(), rollback: vi.fn(), release: vi.fn(),
+  execute: vi.fn(async () => [[{ id: 1 }]]),
+})) } }));
+vi.mock("../services/notificationService.js", () => ({ notifyExpenseRequiresApproval: vi.fn() }));
+
 describe("Ledger Cryptographic Integrity & Maker-Checker Workflows", () => {
   it("should compute valid SHA-256 row hashes and verify an intact chain", () => {
     const t1Date = "2026-01-01T10:00:00.000Z";
@@ -79,6 +85,7 @@ describe("Ledger Cryptographic Integrity & Maker-Checker Workflows", () => {
 
     // 1. Low value expense (e.g. ₹3,800) -> Auto-approved directly into ledger
     const lowExpense = await ledgerService.logExpense({
+      societyId: 1,
       vendorName: "Aquaguard",
       expenseCategory: "RO Service",
       description: "Filter replacement",
@@ -93,6 +100,7 @@ describe("Ledger Cryptographic Integrity & Maker-Checker Workflows", () => {
 
     // 2. High value expense (e.g. ₹65,000 > ₹15,000 threshold) -> PENDING_APPROVAL
     const highExpense = await ledgerService.logExpense({
+      societyId: 1,
       vendorName: "Asian Paints",
       expenseCategory: "Waterproofing",
       description: "Terrace advance",

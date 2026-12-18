@@ -57,8 +57,8 @@ export async function insertExpense({
   status = "PENDING_APPROVAL",
   createdBy,
   approvedBy = null,
-}) {
-  const [result] = await pool.execute(
+}, connection = pool) {
+  const [result] = await connection.execute(
     `INSERT INTO vendor_expenses
        (society_id, vendor_name, expense_category, description, amount, gst_amount, incurred_at, receipt_path, status, created_by, approved_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

@@ -46,6 +46,12 @@ router.post(
   ctrl.createPaymentSession
 );
 
+router.post(
+  "/upi/confirm-session",
+  validateRequest(ctrl.confirmPaymentSessionSchema),
+  ctrl.confirmPaymentSession
+);
+
 router.get("/upi/session/:referenceId", ctrl.getSessionStatus);
 
 // Bank Statement Auto-Reconciler Endpoints

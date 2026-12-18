@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
+import pool from "../config/db.js";
 import * as upiSessionModel from "../models/upiPaymentSessionModel.js";
 import * as billingModel from "../models/billingModel.js";
 import * as configModel from "../models/configModel.js";
 import * as societyModel from "../models/societyModel.js";
 import * as ledgerModel from "../models/ledgerModel.js";
-import { notifyPaymentVerified } from "./notificationService.js";
-import security from "../config/security.js";
+import { notifyUpiSubmitted } from "./notificationService.js";
 
 /**
  * Generates an NPCI-compliant UPI Intent URI.
@@ -29,9 +29,10 @@ export function generateUpiIntentUri({ vpa, payeeName, amount, referenceId, desc
  * Verifies webhook HMAC-SHA256 signature against society/platform secret.
  */
 export function verifyWebhookSignature({ rawBody, signature, secret }) {
-  if (!signature || !secret) return true; // Permissive if secret not configured
-  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
-  return crypto.timingSafeEqual(Buffer.from(signature.toLowerCase()), Buffer.from(expected.toLowerCase()));
+  if (!Buffer.isBuffer(rawBody) || typeof signature !== "string" ||
+      typeof secret !== "string" || !secret || !/^[a-f0-9]{64}$/i.test(signature)) return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest();
+  return crypto.timingSafeEqual(Buffer.from(signature, "hex"), expected);
 }
 
 /**
@@ -42,6 +43,8 @@ export async function createPaymentSession({ billId, societyId = 1, user = null 
   if (!bill) {
     throw Object.assign(new Error("Maintenance bill not found"), { status: 404 });
   }
+
+  assertBillAccess(bill, user);
 
   if (bill.status === "PAID") {
     throw Object.assign(new Error("This bill has already been paid and reconciled"), { status: 409 });
@@ -148,124 +151,134 @@ export async function getSessionStatus(referenceId, societyId = null) {
   };
 }
 
-/**
- * Ingestion webhook: processes incoming gateway payment callbacks (PhonePe, Paytm, UPILerify, or Bank Webhooks)
- * Automatically verifies payment and executes atomic SHA-256 ledger chaining without human intervention.
- */
-export async function processGatewayWebhook({ payload, signature = null, rawBody = null }) {
-  const secret = process.env.GATEWAY_WEBHOOK_SECRET || security.jwt.accessSecret;
-
-  if (signature && rawBody) {
-    const isValid = verifyWebhookSignature({ rawBody, signature, secret });
-    if (!isValid) {
-      throw Object.assign(new Error("Unauthorized: Invalid webhook HMAC signature"), { status: 401 });
-    }
+// A user-entered UTR is a claim, never evidence that funds reached the bank.
+function assertBillAccess(bill, user) {
+  if (!user?.id || (!user.isSuperadmin && user.role === "RESIDENT" &&
+      Number(user.flatId) !== Number(bill.flat_id))) {
+    throw Object.assign(new Error("You cannot access this bill"), { status: 403 });
   }
+}
 
-  // Normalize incoming fields
+function amountInPaise(value) {
+  const text = String(value ?? "");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+  const paise = Math.round(Number(text) * 100);
+  return Number.isSafeInteger(paise) && paise > 0 ? paise : null;
+}
+
+export async function confirmPaymentSession({ referenceId, utr, societyId, user }) {
+  const session = await upiSessionModel.findSessionByRef(referenceId, societyId);
+  if (!session) throw Object.assign(new Error("Payment session not found"), { status: 404 });
+  const bill = await billingModel.findBillById(session.bill_id, societyId);
+  if (!bill) throw Object.assign(new Error("Bill not found"), { status: 404 });
+  assertBillAccess(bill, user);
+  if (session.status !== "PENDING" || new Date(session.expires_at) <= new Date() || bill.status === "PAID") {
+    throw Object.assign(new Error("Payment session is no longer pending; refresh the bill"), { status: 409 });
+  }
+  const cleanUtr = String(utr || "").trim();
+  if (!/^\d{10,22}$/.test(cleanUtr)) {
+    throw Object.assign(new Error("Enter a 10 to 22-digit bank reference"), { status: 400 });
+  }
+  const reconciliationId = await billingModel.insertUpiReconciliation({
+    societyId, billId: bill.id, utr: cleanUtr, amount: Number(bill.total_amount), submittedBy: user.id,
+  });
+  try {
+    await notifyUpiSubmitted({ societyId, flatNumber: bill.flat_number || String(bill.flat_id),
+      amount: Number(bill.total_amount), utr: cleanUtr, billId: bill.id });
+  } catch { /* Submission is saved even if notification delivery fails. */ }
+  return { status: "SUBMITTED", billId: bill.id, reconciliationId, utr: cleanUtr };
+}
+
+/** Only a bank/provider callback authenticated over its original bytes may settle a bill. */
+export async function processGatewayWebhook({ signature = null, rawBody = null }) {
+  const secret = process.env.GATEWAY_WEBHOOK_SECRET;
+  if (!secret) throw Object.assign(new Error("Payment webhook is not configured"), { status: 503 });
+  if (!verifyWebhookSignature({ rawBody, signature, secret })) {
+    throw Object.assign(new Error("Invalid payment webhook signature"), { status: 401 });
+  }
+  let payload;
+  try { payload = JSON.parse(rawBody.toString("utf8")); } catch {
+    throw Object.assign(new Error("Invalid webhook JSON"), { status: 400 });
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw Object.assign(new Error("Invalid payment callback"), { status: 400 });
+  }
   const referenceId = payload.referenceId || payload.tr || payload.transactionRef || payload.orderId;
   const utr = payload.utr || payload.rrn || payload.bankRefNo;
-  const amount = Number(payload.amount);
-  const statusStr = String(payload.status || "SUCCESS").toUpperCase();
-  const payerVpa = payload.payerVpa || payload.senderVpa || null;
-
-  if (!referenceId) {
-    throw Object.assign(new Error("Missing transaction reference ID in webhook payload"), { status: 400 });
+  const status = String(payload.status || "").toUpperCase();
+  const paise = amountInPaise(payload.amount);
+  if (typeof referenceId !== "string" || !referenceId || typeof utr !== "string" ||
+      !/^\d{10,22}$/.test(utr) || !paise || (payload.currency && payload.currency !== "INR")) {
+    throw Object.assign(new Error("Invalid payment reference, amount, UTR or currency"), { status: 400 });
+  }
+  if (!["SUCCESS", "COMPLETED", "TXN_SUCCESS", "PAID"].includes(status)) {
+    // Do not allow late failure callbacks to overwrite a successful settlement.
+    return { processed: false, reason: "Payment is not confirmed successful" };
   }
 
-  const isSuccess = ["SUCCESS", "COMPLETED", "TXN_SUCCESS", "PAID"].includes(statusStr);
-  if (!isSuccess) {
-    await upiSessionModel.updateSessionStatus(referenceId, "FAILED");
-    return { success: true, processed: false, reason: "Payment status is not successful" };
+  const conn = await pool.getConnection();
+  let result;
+  let settlementSocietyId;
+  try {
+    await conn.beginTransaction();
+    const [candidates] = await conn.execute("SELECT * FROM upi_payment_sessions WHERE reference_id = ?", [referenceId]);
+    if (!candidates[0]) throw Object.assign(new Error("Payment session not found"), { status: 404 });
+    await conn.execute("SELECT id FROM societies WHERE id = ? FOR UPDATE", [candidates[0].society_id]);
+    const [sessions] = await conn.execute(
+      "SELECT * FROM upi_payment_sessions WHERE reference_id = ? FOR UPDATE", [referenceId]);
+    const session = sessions[0];
+    if (!session) throw Object.assign(new Error("Payment session not found"), { status: 404 });
+    const [bills] = await conn.execute(
+      "SELECT * FROM maintenance_bills WHERE id = ? AND society_id = ? FOR UPDATE",
+      [session.bill_id, session.society_id]);
+    const bill = bills[0];
+    if (!bill) throw Object.assign(new Error("Bill not found"), { status: 404 });
+    if (paise !== amountInPaise(session.amount) || paise !== amountInPaise(bill.total_amount)) {
+      throw Object.assign(new Error("Payment amount does not match the bill and session"), { status: 409 });
+    }
+    if (session.status === "SUCCESS" && session.utr === utr && bill.status === "PAID") {
+      await conn.commit();
+      return { alreadyProcessed: true, billId: bill.id, utr };
+    }
+    if (session.status === "SUCCESS" || bill.status === "PAID") {
+      throw Object.assign(new Error("Bill or session already settled with another payment"), { status: 409 });
+    }
+    const [recs] = await conn.execute("SELECT * FROM upi_reconciliations WHERE utr = ? FOR UPDATE", [utr]);
+    let recId = recs[0]?.id;
+    if (recs[0]) {
+      if (Number(recs[0].society_id) !== Number(session.society_id) ||
+          Number(recs[0].bill_id) !== Number(bill.id) || recs[0].status !== "SUBMITTED" ||
+          amountInPaise(recs[0].amount) !== paise) {
+        throw Object.assign(new Error("Bank reference already used or mismatched"), { status: 409 });
+      }
+      await conn.execute("UPDATE upi_reconciliations SET status = 'VERIFIED', verified_by = NULL, reconciled_at = NOW() WHERE id = ?", [recId]);
+    } else {
+      const [inserted] = await conn.execute(
+        "INSERT INTO upi_reconciliations (society_id, bill_id, utr, amount, status, reconciled_at) VALUES (?, ?, ?, ?, 'VERIFIED', NOW())",
+        [session.society_id, bill.id, utr, paise / 100]);
+      recId = inserted.insertId;
+    }
+    const tx = await ledgerModel.appendTransaction({
+      societyId: session.society_id, transactionType: "CREDIT", category: "MAINTENANCE",
+      referenceType: "upi_reconciliation", referenceId: recId,
+      description: `Verified UPI payment — Bill #${bill.id} (UTR: ${utr})`, amount: paise / 100,
+    }, conn);
+    await conn.execute("UPDATE maintenance_bills SET status = 'PAID' WHERE id = ? AND society_id = ?", [bill.id, session.society_id]);
+    await conn.execute("UPDATE upi_payment_sessions SET status = 'SUCCESS', utr = ?, payer_vpa = ?, paid_at = NOW() WHERE reference_id = ?",
+      [utr, payload.payerVpa || payload.senderVpa || null, referenceId]);
+    await conn.commit();
+    settlementSocietyId = session.society_id;
+    result = { processed: true, billId: bill.id, referenceId, utr, amount: paise / 100, ledgerId: tx.insertId };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-
-  const session = await upiSessionModel.findSessionByRef(referenceId);
-  if (!session) {
-    throw Object.assign(new Error(`Payment session '${referenceId}' not found`), { status: 404 });
-  }
-
-  // Idempotent: if already processed, return success immediately
-  if (session.status === "SUCCESS") {
-    return { success: true, alreadyProcessed: true, billId: session.bill_id, utr: session.utr };
-  }
-
-  const societyId = session.society_id;
-  const billId = session.bill_id;
-
-  const bill = await billingModel.findBillById(billId, societyId);
-  if (!bill) {
-    throw Object.assign(new Error("Bill associated with session not found"), { status: 404 });
-  }
-
-  const finalUtr = utr || `GW-AUTOREC-${Date.now()}`;
-
-  // 1. Mark session SUCCESS
-  await upiSessionModel.markSessionSuccess(referenceId, {
-    utr: finalUtr,
-    payerVpa,
-  });
-
-  // 2. Insert verified UPI reconciliation record
-  const recId = await billingModel.insertUpiReconciliation({
-    societyId,
-    billId: bill.id,
-    utr: finalUtr,
-    amount: amount || Number(session.amount),
-    submittedBy: bill.user_id || null,
-  });
-  await billingModel.verifyUtr(recId, 1); // 1 = System / Automated Gateway
-
-  // 3. Mark bill PAID
-  await billingModel.updateBillStatus(bill.id, "PAID");
-
-  // 4. Append to tamper-evident SHA-256 hash-chained ledger
-  const flatLabel = bill.wing && bill.flat_number ? `Flat ${bill.wing}-${bill.flat_number}` : `Bill #${bill.id}`;
-  const tx = await ledgerModel.appendTransaction({
-    societyId,
-    transactionType: "CREDIT",
-    category: "MAINTENANCE",
-    referenceType: "upi_reconciliation",
-    referenceId: recId,
-    description: `Zero-Fee Sovereign UPI Gateway — ${flatLabel} (UTR: ${finalUtr})`,
-    amount: amount || Number(session.amount),
-    createdBy: 1, // System Automated
-  });
-
-  // 5. Notify resident directly
   try {
     const { sendReceiptNotification } = await import("./whatsappService.js");
-    await sendReceiptNotification({
-      billId: bill.id,
-      societyId,
-      utr: finalUtr,
-      amount: amount || Number(session.amount),
-      ledgerRef: tx.currentHash || String(tx.insertId),
-    });
-  } catch {
-    // Non-blocking WhatsApp dispatch
-  }
-
-  if (bill.user_id) {
-    try {
-      await notifyPaymentVerified({
-        societyId,
-        userId: bill.user_id,
-        amount: amount || Number(session.amount),
-        billId: bill.id,
-        flatNumber: flatLabel,
-      });
-    } catch {
-      // Non-blocking notification
-    }
-  }
-
-  return {
-    success: true,
-    processed: true,
-    billId: bill.id,
-    referenceId,
-    utr: finalUtr,
-    amount: amount || Number(session.amount),
-    ledgerId: tx.insertId,
-  };
+    await sendReceiptNotification({ billId: result.billId, societyId: settlementSocietyId,
+      utr: result.utr, amount: result.amount, ledgerRef: String(result.ledgerId) });
+  } catch { /* Settlement is committed even if receipt delivery fails. */ }
+  return result;
 }

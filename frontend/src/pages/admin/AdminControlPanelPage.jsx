@@ -1382,10 +1382,10 @@ export function AdminControlPanelPage() {
             >
               <div className="px-6 py-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/60">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Delete {deleteTarget?.type === "user" ? "User" : "Flat"}?
+                  {deleteTarget?.type === "user" ? "Remove Society Access?" : "Delete Flat?"}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Are you sure you want to delete <strong>{deleteTarget?.label}</strong>? This cannot be undone.
+                  {deleteTarget?.type === "user" ? <>Remove <strong>{deleteTarget?.label}</strong> from this society? Their account and access to other societies are retained.</> : <>Are you sure you want to delete <strong>{deleteTarget?.label}</strong>? This cannot be undone.</>}
                 </p>
               </div>
               <div className="px-6 py-4 flex gap-3">

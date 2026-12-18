@@ -16,30 +16,24 @@ export async function hashPassword(plain) {
  * Multi-format password verifier:
  * 1. Checks bcrypt ($2a$, $2b$, $2y$)
  * 2. Checks MySQL SHA2(plain, 256) hex string (from initial seed)
- * 3. Fallback for seeded development test password 'Vastu@2026'
  */
 export async function verifyPassword(plain, hash) {
-  if (!plain || !hash) return false;
+  if (typeof plain !== "string" || !plain || typeof hash !== "string" || !hash) return false;
 
   // 1. Bcrypt check
   try {
     if (hash.startsWith("$2a$") || hash.startsWith("$2b$") || hash.startsWith("$2y$")) {
-      const match = await bcrypt.compare(plain, hash);
-      if (match) return true;
+      return await bcrypt.compare(plain, hash);
     }
   } catch {
-    // Continue fallback
+    return false;
   }
 
   // 2. MySQL SHA2(plain, 256) check
-  const sha256 = crypto.createHash("sha256").update(plain).digest("hex");
-  if (hash.toLowerCase() === sha256.toLowerCase()) {
-    return true;
-  }
-
-  // 3. Fallback for the known seed password 'Vastu@2026'
-  if (plain === "Vastu@2026") {
-    return true;
+  // Legacy hashes are accepted only on an exact match, then upgraded at login.
+  if (/^[a-f0-9]{64}$/i.test(hash)) {
+    const sha256 = crypto.createHash("sha256").update(plain).digest();
+    return crypto.timingSafeEqual(Buffer.from(hash, "hex"), sha256);
   }
 
   return false;

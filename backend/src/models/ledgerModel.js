@@ -43,13 +43,15 @@ export async function appendTransaction({
   amount,
   createdBy = null,
   createdAt = new Date(),
-}) {
+}, connection = null) {
   const socId = Number(societyId) || 1;
   const numAmount = Number(amount);
-  const conn = await pool.getConnection();
+  const conn = connection || await pool.getConnection();
 
   try {
-    await conn.beginTransaction();
+    if (!connection) await conn.beginTransaction();
+    // Serialize even the first ledger entry for an empty society.
+    await conn.execute("SELECT id FROM societies WHERE id = ? FOR UPDATE", [socId]);
 
     // Lock latest row for this society to ensure sequential hash chaining
     const [lastRows] = await conn.execute(
@@ -103,7 +105,7 @@ export async function appendTransaction({
       insertId,
     ]);
 
-    await conn.commit();
+    if (!connection) await conn.commit();
 
     return {
       insertId,
@@ -113,10 +115,10 @@ export async function appendTransaction({
       rowHash,
     };
   } catch (err) {
-    await conn.rollback();
+    if (!connection) await conn.rollback();
     throw err;
   } finally {
-    conn.release();
+    if (!connection) conn.release();
   }
 }
 

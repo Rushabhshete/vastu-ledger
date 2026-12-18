@@ -1,10 +1,15 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../app.js";
 import security from "../config/security.js";
 import * as authService from "../services/authService.js";
 import * as userModel from "../models/userModel.js";
+
+vi.mock("../config/db.js", () => ({ default: {
+  query: vi.fn(async () => [[{ society_id: 1, role: "RESIDENT", flat_id: 1, is_active: 1, is_superadmin: 0, status: "ACTIVE" }]]),
+} }));
+afterEach(() => vi.restoreAllMocks());
 
 describe("Security, Dual-Token Session & RBAC Enforcement", () => {
   it("should issue access token and set HttpOnly refresh cookie on successful login", async () => {
@@ -52,7 +57,7 @@ describe("Security, Dual-Token Session & RBAC Enforcement", () => {
 
     const res = await request(app)
       .get("/api/admin/settings")
-      .set("Authorization", `Bearer ${residentToken}`);
+      .set("Authorization", `Bearer ${residentToken}`).set("X-Society-Id", "1");
 
     expect(res.status).toBe(403);
     expect(res.body.title).toBe("Forbidden");
@@ -68,7 +73,7 @@ describe("Security, Dual-Token Session & RBAC Enforcement", () => {
 
     const res = await request(app)
       .post("/api/billing/generate")
-      .set("Authorization", `Bearer ${residentToken}`)
+      .set("Authorization", `Bearer ${residentToken}`).set("X-Society-Id", "1")
       .send({ billingCycle: "2026-04-01" });
 
     expect(res.status).toBe(403);

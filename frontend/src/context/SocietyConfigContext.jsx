@@ -29,21 +29,17 @@ const DEFAULT_SETTINGS = {
 };
 
 export function SocietyConfigProvider({ children }) {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, activeSocietyId: currentSocietyId, selectSociety: setCurrentSocietyId } = useAuth();
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(false);
   const [availableSocieties, setAvailableSocieties] = useState([]);
-  const [currentSocietyId, setCurrentSocietyId] = useState(() => {
-    const saved = localStorage.getItem("vl_active_society_id");
-    return saved ? Number(saved) : 1;
-  });
   const [currentSociety, setCurrentSociety] = useState(null);
 
   const isFetchingRef = useRef(false);
 
   // Main stable loader: runs ONLY when authentication status or selected society ID changes
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !currentSocietyId) return;
 
     let isMounted = true;
 
@@ -83,7 +79,7 @@ export function SocietyConfigProvider({ children }) {
           setCurrentSociety(socData);
         }
         if (settingsData && typeof settingsData === "object") {
-          setSettings((prev) => ({ ...prev, ...settingsData }));
+          setSettings({ ...DEFAULT_SETTINGS, ...settingsData });
         }
       } catch (err) {
         console.warn("[SocietyConfigContext] Failed loading active tenant data:", err.message);
@@ -101,23 +97,25 @@ export function SocietyConfigProvider({ children }) {
       isMounted = false;
       isFetchingRef.current = false;
     };
-  }, [isAuthenticated, currentSocietyId]);
+  }, [isAuthenticated, currentSocietyId, setCurrentSocietyId]);
 
   // Switch active society
   const switchSociety = useCallback(
     (societyId) => {
       const targetId = Number(societyId);
-      if (!targetId || targetId === currentSocietyId) return;
+      if (!targetId || targetId === currentSocietyId || !availableSocieties.some(s => Number(s.id) === targetId)) return;
+      setCurrentSociety(null);
+      setSettings(DEFAULT_SETTINGS);
       localStorage.setItem("vl_active_society_id", String(targetId));
       setCurrentSocietyId(targetId);
       window.dispatchEvent(new CustomEvent("vl_society_switched", { detail: { societyId: targetId } }));
     },
-    [currentSocietyId]
+    [currentSocietyId, setCurrentSocietyId, availableSocieties]
   );
 
   // Manual reload triggers (for buttons / after updates)
   const reloadSettings = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !currentSocietyId) return;
     try {
       const data = await adminService.getSettings();
       if (data && typeof data === "object") {
@@ -129,7 +127,7 @@ export function SocietyConfigProvider({ children }) {
   }, [isAuthenticated]);
 
   const reloadSocieties = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !currentSocietyId) return;
     try {
       const list = await societyService.listSocieties();
       if (Array.isArray(list) && list.length > 0) {

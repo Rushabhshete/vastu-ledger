@@ -1,16 +1,10 @@
 import React, { useState } from "react";
 import { useNavigate, useLocation } from "react-router";
 import { motion } from "motion/react";
-import { Building2, Shield, Lock, Mail, ArrowRight, AlertCircle, Sparkles, Sun, Moon } from "lucide-react";
+import { Building2, Lock, Mail, ArrowRight, AlertCircle, Sun, Moon, Server, Settings2, Check } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useTheme } from "../../context/ThemeContext.jsx";
-
-const DEMO_ACCOUNTS = [
-  { role: "ADMIN", email: "admin@vastuledger.in", name: "Arun Prasad (Super-Admin)", desc: "Rules, Config, Audit Logs" },
-  { role: "TREASURER", email: "treasurer@vastuledger.in", name: "Deepa Sharma (Treasurer)", desc: "Bills, UTR Reconciliation, Expenses" },
-  { role: "COMMITTEE", email: "committee1@vastuledger.in", name: "Sanjay Joshi (Committee)", desc: "Expense Approvals, AGM Polls" },
-  { role: "RESIDENT", email: "rajesh@vastuledger.in", name: "Rajesh Kulkarni (Flat A-101)", desc: "Scan UPI QR, Pay, Vote" },
-];
+import { ENV } from "../../config/env.js";
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -22,8 +16,22 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrl, setServerUrl] = useState(() => {
+    return (typeof window !== "undefined" && localStorage.getItem("vl_api_base_url")) || ENV.API_BASE_URL;
+  });
+  const [savedSuccess, setSavedSuccess] = useState(false);
 
   const from = location.state?.from?.pathname || "/";
+
+  const handleSaveServerUrl = (urlToSave) => {
+    const finalUrl = (urlToSave || serverUrl).trim().replace(/\/+$/, "");
+    localStorage.setItem("vl_api_base_url", finalUrl);
+    setServerUrl(finalUrl);
+    setSavedSuccess(true);
+    setError("");
+    setTimeout(() => setSavedSuccess(false), 2500);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -34,23 +42,11 @@ export function LoginPage() {
       await login({ email, password });
       navigate(from, { replace: true });
     } catch (err) {
-      setError(err.response?.data?.message || err.response?.data?.detail || err.message || "Invalid email or password");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleQuickDemo = async (demoEmail) => {
-    setEmail(demoEmail);
-    setPassword("Vastu@2026");
-    setError("");
-    setLoading(true);
-
-    try {
-      await login({ email: demoEmail, password: "Vastu@2026" });
-      navigate(from, { replace: true });
-    } catch (err) {
-      setError(err.response?.data?.message || err.response?.data?.detail || err.message || "Login failed");
+      const msg = err.response?.data?.message || err.response?.data?.detail || err.message || "Invalid email or password";
+      setError(msg);
+      if (err.code === "ERR_NETWORK" || msg.toLowerCase().includes("network error") || !err.response) {
+        setShowServerConfig(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -62,9 +58,19 @@ export function LoginPage() {
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-[#F59E0B]/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-[#14B8A6]/10 rounded-full blur-3xl pointer-events-none" />
 
-      {/* Floating Theme Switcher */}
-      <div className="absolute top-6 right-6 z-20">
+      {/* Floating Controls: Theme Switcher & Server Config */}
+      <div className="absolute top-6 right-6 z-20 flex items-center gap-2">
         <button
+          type="button"
+          onClick={() => setShowServerConfig((prev) => !prev)}
+          className="p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shadow-md transition flex items-center gap-1.5 text-xs font-mono"
+          title="Configure API Server Host"
+        >
+          <Settings2 className="w-4 h-4 text-[#14B8A6]" />
+          <span className="hidden sm:inline">Server</span>
+        </button>
+        <button
+          type="button"
           onClick={toggleTheme}
           className="p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shadow-md transition"
           title={isDark ? "Switch to Limestone Light" : "Switch to Obsidian Dark"}
@@ -92,10 +98,83 @@ export function LoginPage() {
           className="glass-panel rounded-3xl p-6 sm:p-8 shadow-2xl border border-[var(--border-glass)] space-y-6"
         >
           {error && (
-            <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#E11D48]/10 border border-[#E11D48]/20 text-[#E11D48] text-xs">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+            <div className="space-y-2 p-3.5 rounded-xl bg-[#E11D48]/10 border border-[#E11D48]/20 text-[#E11D48] text-xs">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="font-medium">{error}</span>
+              </div>
+              {error.toLowerCase().includes("network error") && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 pl-6">
+                  Cannot connect to <span className="font-mono text-[#F59E0B]">{serverUrl}</span>. Check server settings below.
+                </p>
+              )}
             </div>
+          )}
+
+          {/* Collapsible Server Host Config Panel */}
+          {showServerConfig && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              className="p-4 rounded-2xl bg-[var(--bg-canvas)] border border-[#14B8A6]/30 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#14B8A6]">
+                  <Server className="w-3.5 h-3.5" />
+                  <span>Backend API Server Endpoint</span>
+                </div>
+                {savedSuccess && (
+                  <span className="flex items-center gap-1 text-[11px] text-emerald-500 font-medium">
+                    <Check className="w-3 h-3" /> Saved!
+                  </span>
+                )}
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="http://10.59.142.130:5000/api"
+                  className="flex-1 px-3 py-2 text-xs font-mono rounded-xl bg-[var(--bg-surface)] border border-[var(--border-input)] text-slate-900 dark:text-white focus:outline-none focus:border-[#14B8A6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveServerUrl()}
+                  className="px-3 py-2 text-xs font-semibold rounded-xl bg-[#14B8A6] text-black hover:bg-[#0D9488] transition shrink-0"
+                >
+                  Apply
+                </button>
+              </div>
+
+              {/* One-click presets */}
+              <div className="space-y-1.5 pt-1">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Quick Presets:</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveServerUrl("http://10.0.2.2:5000/api")}
+                    className="px-2 py-1 text-[10px] font-mono rounded-lg bg-black/5 dark:bg-white/5 hover:bg-[#F59E0B]/20 border border-[var(--border-subtle)] text-slate-700 dark:text-slate-300 transition"
+                  >
+                    Emulator (10.0.2.2)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveServerUrl("http://10.59.142.130:5000/api")}
+                    className="px-2 py-1 text-[10px] font-mono rounded-lg bg-black/5 dark:bg-white/5 hover:bg-[#14B8A6]/20 border border-[var(--border-subtle)] text-slate-700 dark:text-slate-300 transition"
+                  >
+                    Local Wi-Fi (10.59.142.130)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveServerUrl("http://localhost:5000/api")}
+                    className="px-2 py-1 text-[10px] font-mono rounded-lg bg-black/5 dark:bg-white/5 hover:bg-black/10 border border-[var(--border-subtle)] text-slate-700 dark:text-slate-300 transition"
+                  >
+                    USB ADB (localhost)
+                  </button>
+                </div>
+              </div>
+            </motion.div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -143,36 +222,6 @@ export function LoginPage() {
             </button>
           </form>
 
-          {/* Quick Demo Sign-In Buttons */}
-          <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span className="flex items-center gap-1 font-semibold text-[#F59E0B]">
-                <Sparkles className="w-3.5 h-3.5" /> One-Click Role Switcher
-              </span>
-              <span className="font-mono text-[10px] text-slate-600 dark:text-slate-300">Pass: Vastu@2026</span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.role}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => handleQuickDemo(acc.email)}
-                  className="p-2.5 text-left rounded-xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 border border-[var(--border-subtle)] transition group"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-mono font-bold text-[#F59E0B]">
-                      {acc.role}
-                    </span>
-                    <Shield className="w-3 h-3 text-slate-400 group-hover:text-[#F59E0B]" />
-                  </div>
-                  <p className="text-[11px] text-slate-900 dark:text-white font-medium truncate mt-0.5">{acc.name.split(" ")[0]}</p>
-                  <p className="text-[9px] text-slate-500 dark:text-slate-400 truncate">{acc.desc}</p>
-                </button>
-              ))}
-            </div>
-          </div>
         </motion.div>
       </div>
     </div>

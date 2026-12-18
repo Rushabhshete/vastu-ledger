@@ -362,7 +362,7 @@ export function ExpenseVaultPage() {
                       <StatusBadge status={exp.status} />
                     </td>
                     <td className="py-3 px-3 text-right space-x-1.5">
-                      {exp.status === "PENDING_APPROVAL" && hasRole("ADMIN", "COMMITTEE") && (
+                      {exp.status === "PENDING_APPROVAL" && hasRole("ADMIN", "COMMITTEE") && Number(exp.created_by) !== Number(user?.id) && (
                         <>
                           <button
                             onClick={() => handleApprove(exp.id)}

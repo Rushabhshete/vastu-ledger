@@ -1,0 +1,8 @@
+{
+  "appId": "in.vastuledger.app",
+  "appName": "VastuLedger",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

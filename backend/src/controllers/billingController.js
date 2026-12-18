@@ -32,6 +32,11 @@ export const createPaymentSessionSchema = z.object({
   billId: z.number().int().positive(),
 });
 
+export const confirmPaymentSessionSchema = z.object({
+  referenceId: z.string().min(5),
+  utr: z.string().min(10).max(22),
+});
+
 export async function generateBills(req, res) {
   const societyId = req.societyId || 1;
   const bills = await billingService.generateMonthlyBills(societyId, req.body.billingCycle);
@@ -60,6 +65,15 @@ export async function calculateLateFee(req, res) {
 
 export async function submitUtr(req, res) {
   const societyId = req.societyId || 1;
+  const bill = await billingModel.findBillById(req.body.billId, societyId);
+  if (!bill) return fail(res, "Bill not found", 404);
+  const role = req.societyRole || req.user.role;
+  if (!req.user.isSuperadmin && role === "RESIDENT" &&
+      Number(req.flatId ?? req.user.flatId) !== Number(bill.flat_id)) return fail(res, "Forbidden", 403);
+  if (bill.status === "PAID") return fail(res, "Bill already paid", 409);
+  if (!/^\d{10,22}$/.test(req.body.utr) || Number(req.body.amount) !== Number(bill.total_amount)) {
+    return fail(res, "Bank reference or bill amount does not match", 400);
+  }
   const id = await reconciliationService.submitUtr({
     societyId,
     billId:      req.body.billId,
@@ -79,7 +93,8 @@ export async function listPendingReconciliations(req, res) {
 export async function verifyUtr(req, res) {
   const result = await reconciliationService.verifyAndReconcile(
     Number(req.params.id),
-    req.user.id
+    req.user.id,
+    req.societyId
   );
   return success(res, result, "Payment verified and ledger updated");
 }
@@ -112,9 +127,20 @@ export async function createPaymentSession(req, res) {
   const session = await upiGatewayService.createPaymentSession({
     billId: req.body.billId,
     societyId,
-    user: req.user,
+    user: { ...req.user, role: req.societyRole || req.user.role, flatId: req.flatId ?? req.user.flatId },
   });
   return created(res, session, "UPI dynamic payment session created");
+}
+
+export async function confirmPaymentSession(req, res) {
+  const societyId = req.societyId || 1;
+  const result = await upiGatewayService.confirmPaymentSession({
+    referenceId: req.body.referenceId,
+    utr: req.body.utr,
+    societyId,
+    user: { ...req.user, role: req.societyRole || req.user.role, flatId: req.flatId ?? req.user.flatId },
+  });
+  return success(res, result, "Payment reference submitted; awaiting verification");
 }
 
 export async function getSessionStatus(req, res) {
@@ -128,7 +154,7 @@ export async function processGatewayWebhook(req, res) {
   const result = await upiGatewayService.processGatewayWebhook({
     payload: req.body,
     signature,
-    rawBody: JSON.stringify(req.body),
+    rawBody: req.rawBody,
   });
   return success(res, result, "Gateway payment processed and reconciled");
 }

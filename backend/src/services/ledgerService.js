@@ -3,14 +3,15 @@ import * as ledgerModel from "../models/ledgerModel.js";
 import * as expenseModel from "../models/expenseModel.js";
 import * as configModel from "../models/configModel.js";
 import { notifyExpenseRequiresApproval } from "./notificationService.js";
-import { computeRowHash, verifyChain, GENESIS_HASH } from "../utils/ledgerHash.js";
+import { financialTransaction } from "../utils/financialTransaction.js";
+import { verifyChain } from "../utils/ledgerHash.js";
 
 /**
  * Log a vendor expense. If amount exceeds MAKER_CHECKER_THRESHOLD, it requires COMMITTEE approval.
  * Otherwise, it auto-approves and writes immediately to the tamper-evident ledger.
  */
 export async function logExpense({
-  societyId = 1,
+  societyId,
   vendorName,
   expenseCategory,
   description,
@@ -27,119 +28,88 @@ export async function logExpense({
   const status = requiresApproval ? "PENDING_APPROVAL" : "APPROVED";
   const approvedBy = requiresApproval ? null : createdBy;
 
-  const expenseId = await expenseModel.insertExpense({
-    societyId,
-    vendorName,
-    expenseCategory,
-    description,
-    amount,
-    gstAmount,
-    incurredAt,
-    receiptPath,
-    status,
-    createdBy,
-    approvedBy,
-  });
-
-  let ledgerId = null;
-
-  if (requiresApproval) {
-    // Notify committee members and admins of pending high-value expense
-    notifyExpenseRequiresApproval({
+  const result = await financialTransaction(societyId, async (conn) => {
+    const expenseId = await expenseModel.insertExpense({
       societyId,
       vendorName,
+      expenseCategory,
+      description,
+      amount,
+      gstAmount,
+      incurredAt,
+      receiptPath,
+      status,
+      createdBy,
+      approvedBy,
+    }, conn);
+
+    let ledgerId = null;
+
+    if (!requiresApproval) {
+      // Auto-approved expense writes directly into ledger with atomic hash chaining
+      const tx = await ledgerModel.appendTransaction({
+        societyId,
+        transactionType: "DEBIT",
+        category: "VENDOR_EXPENSE",
+        referenceType: "vendor_expense",
+        referenceId: expenseId,
+        description: `${vendorName} — ${expenseCategory} (${description || "Vendor Payment"})`,
+        amount: Number(amount),
+        createdBy,
+      }, conn);
+      ledgerId = tx.insertId;
+    }
+
+    return {
+      expenseId,
+      status,
+      requiresApproval,
+      ledgerId,
       amount: Number(amount),
       threshold,
-      expenseId,
-    });
-  } else {
-    // Auto-approved expense writes directly into ledger with atomic hash chaining
-    const tx = await ledgerModel.appendTransaction({
-      societyId,
-      transactionType: "DEBIT",
-      category: "VENDOR_EXPENSE",
-      referenceType: "vendor_expense",
-      referenceId: expenseId,
-      description: `${vendorName} — ${expenseCategory} (${description || "Vendor Payment"})`,
-      amount: Number(amount),
-      createdBy,
-    });
-    ledgerId = tx.insertId;
+    };
+  });
+  if (requiresApproval) {
+    try { await notifyExpenseRequiresApproval({ societyId, vendorName, amount: Number(amount), threshold, expenseId: result.expenseId }); }
+    catch { /* Expense was committed; notification delivery may be retried. */ }
   }
-
-  return {
-    expenseId,
-    status,
-    requiresApproval,
-    ledgerId,
-    amount: Number(amount),
-    threshold,
-  };
+  return result;
 }
 
 /**
  * Committee member or Admin approves a high-value pending vendor expense.
  * Appends a DEBIT transaction to the tamper-evident hash-chained ledger.
  */
-export async function approveExpense(expenseId, approvedBy) {
-  const expense = await expenseModel.findById(expenseId);
-  if (!expense) {
-    throw Object.assign(new Error("Vendor expense not found"), { status: 404 });
-  }
-
-  if (expense.status !== "PENDING_APPROVAL") {
-    throw Object.assign(new Error(`Expense cannot be approved from status '${expense.status}'`), { status: 409 });
-  }
-
-  await expenseModel.updateExpenseStatus(expenseId, {
-    status: "APPROVED",
-    approvedBy,
+async function decideExpense(expenseId, actorId, societyId, status, rejectionReason = null) {
+  return financialTransaction(societyId, async conn => {
+    const [rows] = await conn.execute(
+      "SELECT * FROM vendor_expenses WHERE id = ? AND society_id = ? FOR UPDATE", [expenseId, societyId]);
+    const expense = rows[0];
+    if (!expense) throw Object.assign(new Error("Expense not found in this society"), { status: 404 });
+    if (expense.status !== "PENDING_APPROVAL") throw Object.assign(new Error("Expense already processed"), { status: 409 });
+    if (Number(expense.created_by) === Number(actorId)) {
+      throw Object.assign(new Error("A different committee member or administrator must review this expense"), { status: 403 });
+    }
+    let tx = null;
+    if (status === "APPROVED") {
+      tx = await ledgerModel.appendTransaction({ societyId, transactionType: "DEBIT", category: "VENDOR_EXPENSE",
+        referenceType: "vendor_expense", referenceId: expenseId,
+        description: `${expense.vendor_name} - ${expense.expense_category} (${expense.description || "Vendor Payment"})`,
+        amount: Number(expense.amount), createdBy: actorId }, conn);
+    }
+    await conn.execute(
+      "UPDATE vendor_expenses SET status = ?, approved_by = ?, rejection_reason = ? WHERE id = ? AND society_id = ? AND status = 'PENDING_APPROVAL'",
+      [status, actorId, rejectionReason, expenseId, societyId]);
+    return { expenseId, status, ...(tx ? { ledgerId: tx.insertId, balanceAfter: tx.balanceAfter } : { rejectionReason }) };
   });
-
-  const societyId = expense.society_id || 1;
-  const tx = await ledgerModel.appendTransaction({
-    societyId,
-    transactionType: "DEBIT",
-    category: "VENDOR_EXPENSE",
-    referenceType: "vendor_expense",
-    referenceId: expenseId,
-    description: `${expense.vendor_name} — ${expense.expense_category} (${expense.description || "Vendor Payment"})`,
-    amount: Number(expense.amount),
-    createdBy: approvedBy,
-  });
-
-  return {
-    expenseId,
-    status: "APPROVED",
-    ledgerId: tx.insertId,
-    balanceAfter: tx.balanceAfter,
-  };
 }
 
-/**
- * Committee member or Admin rejects an expense.
- */
-export async function rejectExpense(expenseId, rejectedBy, rejectionReason) {
-  const expense = await expenseModel.findById(expenseId);
-  if (!expense) {
-    throw Object.assign(new Error("Vendor expense not found"), { status: 404 });
-  }
+export async function approveExpense(expenseId, approvedBy, societyId) {
+  return decideExpense(expenseId, approvedBy, societyId, "APPROVED");
+}
 
-  if (expense.status !== "PENDING_APPROVAL") {
-    throw Object.assign(new Error(`Expense cannot be rejected from status '${expense.status}'`), { status: 409 });
-  }
-
-  await expenseModel.updateExpenseStatus(expenseId, {
-    status: "REJECTED",
-    approvedBy: rejectedBy,
-    rejectionReason,
-  });
-
-  return {
-    expenseId,
-    status: "REJECTED",
-    rejectionReason,
-  };
+export async function rejectExpense(expenseId, rejectedBy, rejectionReason, societyId) {
+  return decideExpense(expenseId, rejectedBy, societyId, "REJECTED", rejectionReason);
 }
 
 /**

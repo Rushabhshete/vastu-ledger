@@ -34,8 +34,8 @@ for (const envPath of possiblePaths) {
           // Unescape newlines or characters if any
           val = val.replace(/\\n/g, "\n");
 
-          // Always set key in process.env
-          process.env[key] = val;
+          // Deployment environment and test configuration take precedence over local files.
+          if (process.env[key] === undefined) process.env[key] = val;
         }
       }
       break;

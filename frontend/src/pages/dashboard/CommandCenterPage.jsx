@@ -589,7 +589,18 @@ export function CommandCenterPage() {
 
               <div className="pt-2 space-y-2">
                 <button
-                  onClick={() => setPaymentModalOpen(true)}
+                  onClick={() => {
+                    setSelectedBillForPay({
+                      id: selectedFlat.latest_bill_id || selectedFlat.id,
+                      flat_number: `${selectedFlat.wing}-${selectedFlat.number}`,
+                      total_amount:
+                        selectedFlat.numericAmount ||
+                        Number(String(selectedFlat.amount).replace(/[^0-9.-]+/g, "")) ||
+                        7590,
+                      billing_cycle: selectedFlat.latest_billing_cycle || "2026-03-01",
+                    });
+                    setPaymentModalOpen(true);
+                  }}
                   className="w-full py-2.5 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#0B0F17] font-semibold text-xs flex items-center justify-center gap-2 transition shadow-md shadow-[#F59E0B]/20 cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />

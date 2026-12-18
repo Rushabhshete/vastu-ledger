@@ -4,7 +4,7 @@
  */
 export default function authorizeRoles(...allowed) {
   return (req, _res, next) => {
-    if (!req.user || !allowed.includes(req.user.role)) {
+    if (!req.user || !req.societyId || !allowed.includes(req.societyRole)) {
       const err   = new Error("Forbidden — insufficient role");
       err.status  = 403;
       err.title   = "Forbidden";
